@@ -435,19 +435,15 @@ const Messages: React.FC<MessagesProps> = ({
         >
           <div className="w-full m-0! p-0!">
             {/* <SciraLogoHeader /> */}
-            <div className="flex space-x-2 mt-5 ml-2">
-              <div
-                className="size-3 rounded-full bg-muted-foreground dark:bg-muted-foreground animate-bounce"
-                style={{ animationDelay: '0ms' }}
-              ></div>
-              <div
-                className="size-3 rounded-full bg-muted-foreground dark:bg-muted-foreground animate-bounce"
-                style={{ animationDelay: '150ms' }}
-              ></div>
-              <div
-                className="size-3 rounded-full bg-muted-foreground dark:bg-muted-foreground animate-bounce"
-                style={{ animationDelay: '300ms' }}
-              ></div>
+            <div className="grid grid-cols-3 gap-[3px] mt-5 ml-2 w-fit">
+              {Array.from({ length: 9 }).map((_, i) => (
+                // A white "shine" sweeps dot-by-dot across the grid (see dot-shine keyframe).
+                <div
+                  key={i}
+                  className="size-[3px] rounded-full bg-muted-foreground"
+                  style={{ animation: 'dot-shine 1.4s ease-in-out infinite', animationDelay: `${i * 0.13}s` }}
+                />
+              ))}
             </div>
           </div>
         </div>

@@ -29,6 +29,8 @@ import {
   hasVisionSupport,
   getModelProvider,
 } from '@/ai/providers';
+import { getUserProviderKeys } from '@/lib/server-provider-keys';
+import type { ProviderApiKeys } from '@/lib/local-settings';
 import {
   createStreamId,
   getChatByIdForValidation,
@@ -68,35 +70,67 @@ import { loadConfiguredTools } from '@/lib/search/tool-loader';
 import { CohereChatModelOptions } from '@ai-sdk/cohere';
 import { xai } from '@ai-sdk/xai';
 
-// TODO(auth): Authentication is temporarily disabled for the self-hosted build.
-// Set to false (together with AUTH_DISABLED in ai/models.ts) to restore
-// sign-in requirements, rate limits, and subscription gating.
+// Self-hosted build: identity (Better Auth session) is resolved so chats persist
+// per user, but the subscription/rate-limit gating that AUTH_DISABLED gates stays
+// bypassed (single-user self-host, no paid tiers, no Upstash/Redis configured).
+// Keep AUTH_DISABLED = true to skip: unauthenticated rate limits (needs Upstash),
+// Pro/Max subscription gating, and the resumable-stream Redis context. User
+// identity is fetched independently via getLightweightUser() below.
 const AUTH_DISABLED = true;
 
 const USER_PROVIDER_KEY_IDS = ['openai', 'anthropic', 'google', 'groq', 'xai', 'mistral'] as const;
+// Providers that support a user-supplied API proxy/base URL override.
+const USER_PROVIDER_BASE_URL_IDS = ['openai', 'anthropic', 'google', 'xai', 'mistral'] as const;
 
-/**
- * Parses user-configured provider API keys from the `x-provider-api-keys`
- * header (set by the Settings page / chat client). Keys are optional and
- * override server env keys for the matching providers.
- */
-function parseUserProviderKeys(req: Request): UserProviderKeys | undefined {
-  const header = req.headers.get('x-provider-api-keys');
+/** Reads per-provider API proxy/base URLs from the `x-provider-base-urls` header. */
+function parseUserProviderBaseUrls(req: Request): UserProviderKeys['baseUrls'] | undefined {
+  const header = req.headers.get('x-provider-base-urls');
   if (!header) return undefined;
   try {
     const parsed = JSON.parse(header);
     if (!parsed || typeof parsed !== 'object') return undefined;
-    const keys: UserProviderKeys = {};
-    for (const id of USER_PROVIDER_KEY_IDS) {
+    const baseUrls: NonNullable<UserProviderKeys['baseUrls']> = {};
+    for (const id of USER_PROVIDER_BASE_URL_IDS) {
       const value = parsed[id];
-      if (typeof value === 'string' && value.trim() && value.length <= 512) {
-        keys[id] = value.trim();
+      if (typeof value === 'string' && value.trim() && value.length <= 512 && /^https?:\/\//i.test(value.trim())) {
+        baseUrls[id] = value.trim();
       }
     }
-    return Object.keys(keys).length > 0 ? keys : undefined;
+    return Object.keys(baseUrls).length > 0 ? baseUrls : undefined;
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Parses user-configured provider API keys from the `x-provider-api-keys`
+ * header (set by the Settings page / chat client). Keys are optional and
+ * override server env keys for the matching providers. Per-provider API proxy
+ * URLs from `x-provider-base-urls` are merged in when present.
+ */
+function parseUserProviderKeys(req: Request): UserProviderKeys | undefined {
+  const header = req.headers.get('x-provider-api-keys');
+  const keys: UserProviderKeys = {};
+  if (header) {
+    try {
+      const parsed = JSON.parse(header);
+      if (parsed && typeof parsed === 'object') {
+        for (const id of USER_PROVIDER_KEY_IDS) {
+          const value = parsed[id];
+          if (typeof value === 'string' && value.trim() && value.length <= 512) {
+            keys[id] = value.trim();
+          }
+        }
+      }
+    } catch {
+      // ignore malformed keys header
+    }
+  }
+
+  const baseUrls = parseUserProviderBaseUrls(req);
+  if (baseUrls) keys.baseUrls = baseUrls;
+
+  return Object.keys(keys).length > 0 ? keys : undefined;
 }
 
 interface CriticalChecksResult {
@@ -447,9 +481,10 @@ export async function POST(req: Request) {
     return new ChatSDKError('bad_request:api', 'Messages array is required and cannot be empty').toResponse();
   }
 
-  // Provider instance honoring any user-configured API keys from Settings.
-  const userProviderKeys = parseUserProviderKeys(req);
-  const sciraProvider = getSciraProvider(userProviderKeys);
+  // Per-provider API proxy/base URLs still travel via header (non-secret UI
+  // preference). Provider API keys are loaded server-side from the DB once the
+  // user is resolved (see below), so they never ride in the request.
+  const headerProviderKeys = parseUserProviderKeys(req);
 
   const incomingMessages = requestMessages as ChatMessage[];
   const requestLastUserMessage = [...incomingMessages].reverse().find((message) => message.role === 'user');
@@ -480,10 +515,11 @@ export async function POST(req: Request) {
 
   // Start all independent operations in parallel immediately
   opStart = Date.now();
+  // Resolve identity regardless of AUTH_DISABLED so signed-in chats persist per
+  // user. Returns null for anonymous requests (which skip the DB below).
   const lightweightUserPromise = getLightweightUser();
   // Use lightweight validation query - only fetches id and userId.
-  // Anonymous chats are never persisted, so skip the DB entirely without a user
-  // (keeps the app usable without a database while auth is disabled).
+  // Anonymous chats are never persisted, so skip the DB entirely without a user.
   const chatQueryPromise = isTemporaryChat
     ? Promise.resolve(null)
     : lightweightUserPromise.then((user) => (user ? getChatByIdForValidation({ id }) : null));
@@ -503,6 +539,22 @@ export async function POST(req: Request) {
   opStart = Date.now();
   const lightweightUser = await lightweightUserPromise;
   recordTiming('get_lightweight_user', opStart);
+
+  // Resolve provider API keys server-side: the signed-in user's encrypted keys
+  // from the DB are authoritative; any header keys are a fallback (anonymous /
+  // transition). Base URLs come from the (non-secret) header preference.
+  opStart = Date.now();
+  const dbProviderKeys = lightweightUser
+    ? await getUserProviderKeys(lightweightUser.userId).catch(() => ({}) as ProviderApiKeys)
+    : ({} as ProviderApiKeys);
+  const userProviderKeys: UserProviderKeys = {};
+  for (const id of USER_PROVIDER_KEY_IDS) {
+    const value = dbProviderKeys[id] ?? headerProviderKeys?.[id];
+    if (value) userProviderKeys[id] = value;
+  }
+  if (headerProviderKeys?.baseUrls) userProviderKeys.baseUrls = headerProviderKeys.baseUrls;
+  const sciraProvider = getSciraProvider(userProviderKeys);
+  recordTiming('resolve_provider_keys', opStart);
 
   // Start full user fetch immediately (doesn't block early exits)
   const isProUser = lightweightUser?.isProUser ?? false;
@@ -1777,8 +1829,7 @@ export async function POST(req: Request) {
       });
     },
   });
-  const { getResumableStreamClients } = await import('@/lib/redis');
-  const clients = getResumableStreamClients();
+  const clients = AUTH_DISABLED ? null : await getStreamContext();
 
   if (clients) {
     const { createResumableUIMessageStream } = await import('ai-resumable-stream');

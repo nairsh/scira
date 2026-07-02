@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { ChevronDown, Eye, EyeOff, Trash2 } from 'lucide-react';
+import { ChevronLeft, Eye, EyeOff, LayoutGrid, Search, Trash2 } from 'lucide-react';
 import { sileo } from 'sileo';
 
 import { Button } from '@/components/ui/button';
@@ -9,12 +9,13 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { ProviderIcon } from '@/components/ui/model-selector';
 import { useModelAvailability, useProviderKeys, useProviderSettings } from '@/hooks/use-provider-keys';
 import {
   KEYED_MODEL_PROVIDERS,
+  PROVIDER_DEFAULT_API_URLS,
   PROVIDER_KEY_FIELDS,
+  isProviderEnabled,
   type ProviderKeyField,
   type ProviderKeyId,
 } from '@/lib/local-settings';
@@ -127,7 +128,7 @@ function KeyInput({
         </p>
       )}
       <p className="mt-1.5 text-[11px] text-muted-foreground/70">
-        Stored locally in this browser and sent only with your own requests.
+        Stored encrypted on the server, scoped to your account.
       </p>
     </div>
   );
@@ -205,76 +206,180 @@ function ModelToggleList({
   );
 }
 
+/** Status shown for a provider given its key/gateway state. */
+function statusFor(
+  configured: boolean,
+  hasLocalKey: boolean,
+  requiresGateway: boolean,
+): { tone: 'active' | 'server' | 'off'; text: string } {
+  if (!configured) {
+    return { tone: 'off', text: requiresGateway ? 'Server gateway not configured' : 'No API key' };
+  }
+  if (hasLocalKey) return { tone: 'active', text: 'Using your key' };
+  return { tone: 'server', text: requiresGateway ? 'Served by server' : 'Server key' };
+}
+
+/** Editable API proxy/base URL, falling back to the provider default when blank. */
+function BaseUrlInput({
+  value,
+  placeholder,
+  onSave,
+}: {
+  value: string;
+  placeholder?: string;
+  onSave: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  const [lastSaved, setLastSaved] = useState(value);
+  if (value !== lastSaved) {
+    setLastSaved(value);
+    setDraft(value);
+  }
+  const commit = () => {
+    if (draft.trim() === value) return;
+    onSave(draft.trim());
+  };
+  return (
+    <Input
+      type="url"
+      inputMode="url"
+      autoComplete="off"
+      spellCheck={false}
+      placeholder={placeholder}
+      value={draft}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') commit();
+      }}
+      className="font-mono text-xs h-9"
+    />
+  );
+}
+
+/** A summary card in the overview grid; clicking opens the provider's detail. */
 function ProviderCard({
   provider,
   keyField,
   providerModels,
   requiresGateway,
+  onSelect,
 }: {
   provider: ModelProvider;
   keyField?: ProviderKeyField;
   providerModels: Model[];
-  requiresGateway?: boolean;
+  requiresGateway: boolean;
+  onSelect: (provider: ModelProvider) => void;
 }) {
-  const [savedKeys, setKeys] = useProviderKeys();
+  const [savedKeys] = useProviderKeys();
   const [settings, setSettings] = useProviderSettings();
-  const { isModelProviderConfigured, serverProviders } = useModelAvailability();
-  const [open, setOpen] = useState(false);
+  const { isModelProviderConfigured } = useModelAvailability();
 
   const info = PROVIDERS[provider];
   const keyId = keyField?.id as ProviderKeyId | undefined;
   const hasLocalKey = Boolean(keyId && savedKeys[keyId]);
-  const serverConfigured = Boolean(keyId ? serverProviders?.[keyId] : serverProviders?.gateway);
   const configured = isModelProviderConfigured(provider);
-  const enabled = settings[provider]?.enabled !== false;
-  const active = configured && enabled;
-
   const prefs = settings[provider];
+  const enabled = isProviderEnabled(prefs);
+  const active = configured && enabled;
   const enabledModelCount = prefs?.models ? prefs.models.length : providerModels.length;
-
-  const status = !configured
-    ? { tone: 'off' as const, text: requiresGateway ? 'Server gateway not configured' : 'No API key' }
-    : hasLocalKey
-      ? { tone: 'active' as const, text: 'Using your key' }
-      : { tone: 'server' as const, text: requiresGateway ? 'Served by server' : 'Server key' };
+  const status = statusFor(configured, hasLocalKey, requiresGateway);
 
   const setEnabled = (next: boolean) => {
     setSettings({ ...settings, [provider]: { ...prefs, enabled: next } });
   };
 
   return (
-    <Card className={cn('p-0 shadow-none border-border/60 overflow-hidden', !active && 'opacity-75')}>
-      <Collapsible open={open} onOpenChange={setOpen}>
-        <div className="flex items-center gap-3 px-3.5 py-3">
-          <div className="flex items-center justify-center size-9 rounded-lg bg-secondary/60 text-foreground/80 shrink-0">
-            <ProviderIcon provider={provider} size={18} />
-          </div>
-          <CollapsibleTrigger asChild>
-            <button type="button" className="flex-1 min-w-0 text-left cursor-pointer">
-              <div className="flex items-center gap-2">
-                <span className="text-sm font-medium leading-none">{info.name}</span>
-                <span className="text-[10px] text-muted-foreground/60">
-                  {enabledModelCount}/{providerModels.length} models
-                </span>
-                <ChevronDown
-                  className={cn('size-3.5 text-muted-foreground/50 transition-transform', open && 'rotate-180')}
-                />
-              </div>
-              <div className="mt-1">
-                <StatusDot tone={status.tone} text={status.text} />
-              </div>
-            </button>
-          </CollapsibleTrigger>
-          <Switch
-            checked={enabled}
-            onCheckedChange={setEnabled}
-            aria-label={`${info.name} enabled`}
-            disabled={!configured && !enabled}
-          />
+    <Card
+      className={cn(
+        'flex flex-col gap-3 p-3.5 shadow-none border-border/60 transition-colors hover:border-border',
+        !active && 'opacity-80',
+      )}
+    >
+      <button type="button" onClick={() => onSelect(provider)} className="flex items-center gap-2.5 text-left min-w-0">
+        <div className="flex items-center justify-center size-8 rounded-lg bg-secondary/60 text-foreground/80 shrink-0">
+          <ProviderIcon provider={provider} size={16} />
         </div>
-        <CollapsibleContent>
-          <div className="px-3.5 pb-3.5 border-t border-border/40 pt-3">
-            {keyField && keyId && (
+        <span className="text-sm font-medium leading-none truncate">{info.name}</span>
+      </button>
+      <div className="flex items-center justify-between gap-2">
+        <StatusDot tone={status.tone} text={status.text} />
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="text-[10px] text-muted-foreground/60">
+            {enabledModelCount}/{providerModels.length}
+          </span>
+          <Switch checked={enabled} onCheckedChange={setEnabled} aria-label={`${info.name} enabled`} />
+        </div>
+      </div>
+    </Card>
+  );
+}
+
+/** Full provider detail: enable toggle, key, proxy URL, and per-model switches. */
+function ProviderDetail({
+  provider,
+  keyField,
+  providerModels,
+  requiresGateway,
+  onBack,
+}: {
+  provider: ModelProvider;
+  keyField?: ProviderKeyField;
+  providerModels: Model[];
+  requiresGateway: boolean;
+  onBack: () => void;
+}) {
+  const [savedKeys, setKeys] = useProviderKeys();
+  const [settings, setSettings] = useProviderSettings();
+  const { isModelProviderConfigured, serverProviders } = useModelAvailability();
+
+  const info = PROVIDERS[provider];
+  const keyId = keyField?.id as ProviderKeyId | undefined;
+  const hasLocalKey = Boolean(keyId && savedKeys[keyId]);
+  const serverConfigured = Boolean(keyId ? serverProviders?.[keyId] : serverProviders?.gateway);
+  const configured = isModelProviderConfigured(provider);
+  const prefs = settings[provider];
+  const enabled = isProviderEnabled(prefs);
+  const status = statusFor(configured, hasLocalKey, requiresGateway);
+  const defaultUrl = PROVIDER_DEFAULT_API_URLS[provider];
+
+  const setEnabled = (next: boolean) => {
+    setSettings({ ...settings, [provider]: { ...prefs, enabled: next } });
+  };
+  const setBaseUrl = (url: string) => {
+    setSettings({ ...settings, [provider]: { ...prefs, baseUrl: url || undefined } });
+  };
+
+  return (
+    <div>
+      <div className="flex items-center gap-3 pb-4 border-b border-border/50">
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label="Back to all providers"
+          className="md:hidden flex items-center justify-center size-8 -ml-1 rounded-md text-muted-foreground hover:bg-secondary"
+        >
+          <ChevronLeft className="size-4" />
+        </button>
+        <div className="flex items-center justify-center size-10 rounded-lg bg-secondary/60 text-foreground/80 shrink-0">
+          <ProviderIcon provider={provider} size={20} />
+        </div>
+        <div className="flex-1 min-w-0">
+          <div className="text-base font-semibold leading-tight">{info.name}</div>
+          <div className="mt-1">
+            <StatusDot tone={status.tone} text={status.text} />
+          </div>
+        </div>
+        <Switch checked={enabled} onCheckedChange={setEnabled} aria-label={`${info.name} enabled`} />
+      </div>
+
+      <div className="pt-4 space-y-5">
+        {keyField && keyId && (
+          <div className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor={`key-${keyField.id}`} className="text-sm font-medium">
+                API Key
+              </Label>
               <KeyInput
                 field={keyField}
                 value={savedKeys[keyId] || ''}
@@ -290,25 +395,132 @@ function ProviderCard({
                   sileo.success({ title: `${info.name} key removed` });
                 }}
               />
-            )}
-            {requiresGateway && !serverConfigured && (
-              <p className="text-[11px] text-muted-foreground">
-                These models are served through the server&apos;s AI Gateway. Set{' '}
-                <code className="font-mono">AI_GATEWAY_API_KEY</code> in the server environment to enable them.
+            </div>
+            <div className="space-y-1.5">
+              <Label className="text-sm font-medium">API Proxy URL</Label>
+              <p className="text-[11px] text-muted-foreground/70">
+                Must include http(s):// — leave blank to use the default endpoint.
               </p>
-            )}
-            <ModelToggleList provider={provider} providerModels={providerModels} />
+              <BaseUrlInput value={prefs?.baseUrl || ''} placeholder={defaultUrl} onSave={setBaseUrl} />
+            </div>
           </div>
-        </CollapsibleContent>
-      </Collapsible>
-    </Card>
+        )}
+        {requiresGateway && !serverConfigured && (
+          <p className="text-[11px] text-muted-foreground">
+            These models are served through the server&apos;s AI Gateway. Set{' '}
+            <code className="font-mono">AI_GATEWAY_API_KEY</code> in the server environment to enable them.
+          </p>
+        )}
+        <ModelToggleList provider={provider} providerModels={providerModels} />
+      </div>
+    </div>
   );
 }
 
-/** Model providers with direct API keys, then server-routed providers. */
+interface RailEntry {
+  provider: ModelProvider;
+  requiresGateway: boolean;
+}
+
+/** Small uppercase group heading used in the provider rail. */
+function RailGroupLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="px-2.5 pt-3 pb-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/60">
+      {children}
+    </div>
+  );
+}
+
+/** Left rail: search + providers grouped by Enabled / Disabled. */
+function ProviderRail({
+  entries,
+  selected,
+  onSelect,
+  search,
+  setSearch,
+  isActive,
+}: {
+  entries: RailEntry[];
+  selected: ModelProvider | null;
+  onSelect: (provider: ModelProvider | null) => void;
+  search: string;
+  setSearch: (value: string) => void;
+  isActive: (provider: ModelProvider) => boolean;
+}) {
+  const filtered = entries.filter((e) => PROVIDERS[e.provider].name.toLowerCase().includes(search.trim().toLowerCase()));
+  const enabled = filtered.filter((e) => isActive(e.provider));
+  const disabled = filtered.filter((e) => !isActive(e.provider));
+
+  const Row = ({ entry }: { entry: RailEntry }) => (
+    <button
+      type="button"
+      onClick={() => onSelect(entry.provider)}
+      className={cn(
+        'flex items-center gap-2.5 w-full px-2.5 py-1.5 rounded-md text-left transition-colors',
+        selected === entry.provider ? 'bg-secondary text-foreground' : 'hover:bg-secondary/50',
+      )}
+    >
+      <div className="flex items-center justify-center size-5 shrink-0">
+        <ProviderIcon provider={entry.provider} size={15} />
+      </div>
+      <span className="text-sm truncate flex-1">{PROVIDERS[entry.provider].name}</span>
+      {isActive(entry.provider) && <span className="size-1.5 rounded-full bg-emerald-500 shrink-0" />}
+    </button>
+  );
+
+  return (
+    <div className="w-full md:w-56 md:shrink-0 md:border-r md:border-border/50 md:pr-3">
+      <div className="relative">
+        <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground/60" />
+        <Input
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          placeholder="Search providers…"
+          className="pl-8 h-9 text-sm"
+        />
+      </div>
+      <div className="mt-2 max-h-[60vh] overflow-y-auto md:max-h-none">
+        <button
+          type="button"
+          onClick={() => onSelect(null)}
+          className={cn(
+            'flex items-center gap-2.5 w-full px-2.5 py-1.5 rounded-md text-left transition-colors',
+            selected === null ? 'bg-secondary text-foreground' : 'hover:bg-secondary/50',
+          )}
+        >
+          <LayoutGrid className="size-4 text-muted-foreground shrink-0" />
+          <span className="text-sm">All</span>
+        </button>
+        {enabled.length > 0 && (
+          <>
+            <RailGroupLabel>Enabled</RailGroupLabel>
+            {enabled.map((entry) => (
+              <Row key={entry.provider} entry={entry} />
+            ))}
+          </>
+        )}
+        {disabled.length > 0 && (
+          <>
+            <RailGroupLabel>Disabled</RailGroupLabel>
+            {disabled.map((entry) => (
+              <Row key={entry.provider} entry={entry} />
+            ))}
+          </>
+        )}
+        {filtered.length === 0 && (
+          <p className="px-2.5 py-4 text-xs text-muted-foreground">No providers match “{search}”.</p>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Two-pane provider settings: rail of providers + overview/detail pane. */
 export function ProvidersSection() {
   const { isModelProviderConfigured } = useModelAvailability();
   const [settings] = useProviderSettings();
+  const [selected, setSelected] = useState<ModelProvider | null>(null);
+  const [search, setSearch] = useState('');
 
   const modelsByProvider = useMemo(() => groupModelsByProvider(), []);
 
@@ -319,69 +531,95 @@ export function ProvidersSection() {
   );
 
   const routedProviders = useMemo(
-    () =>
-      Array.from(modelsByProvider.keys()).filter(
-        (provider) => !(provider in KEYED_MODEL_PROVIDERS),
-      ),
+    () => Array.from(modelsByProvider.keys()).filter((provider) => !(provider in KEYED_MODEL_PROVIDERS)),
     [modelsByProvider],
   );
 
-  const isActive = (provider: ModelProvider) =>
-    isModelProviderConfigured(provider) && settings[provider]?.enabled !== false;
+  const entries = useMemo<RailEntry[]>(
+    () => [
+      ...keyedProviders.map((provider) => ({ provider, requiresGateway: false })),
+      ...routedProviders.map((provider) => ({ provider, requiresGateway: true })),
+    ],
+    [keyedProviders, routedProviders],
+  );
 
-  const renderGroup = (providers: ModelProvider[], requiresGateway: boolean) => (
-    <div className="grid gap-2.5 sm:grid-cols-2">
-      {providers.map((provider) => {
-        const keyId = KEYED_MODEL_PROVIDERS[provider];
-        const keyField = keyId ? PROVIDER_KEY_FIELDS.find((f) => f.id === keyId) : undefined;
-        return (
-          <ProviderCard
-            key={provider}
-            provider={provider}
-            keyField={keyField}
-            providerModels={modelsByProvider.get(provider) || []}
-            requiresGateway={requiresGateway}
-          />
-        );
-      })}
+  const isActive = (provider: ModelProvider) =>
+    isModelProviderConfigured(provider) && isProviderEnabled(settings[provider]);
+
+  const keyFieldOf = (provider: ModelProvider) => {
+    const keyId = KEYED_MODEL_PROVIDERS[provider];
+    return keyId ? PROVIDER_KEY_FIELDS.find((f) => f.id === keyId) : undefined;
+  };
+  const requiresGatewayOf = (provider: ModelProvider) => !(provider in KEYED_MODEL_PROVIDERS);
+
+  const enabledEntries = entries.filter((e) => isActive(e.provider));
+  const disabledEntries = entries.filter((e) => !isActive(e.provider));
+
+  const renderCards = (list: RailEntry[]) => (
+    <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+      {list.map((entry) => (
+        <ProviderCard
+          key={entry.provider}
+          provider={entry.provider}
+          keyField={keyFieldOf(entry.provider)}
+          providerModels={modelsByProvider.get(entry.provider) || []}
+          requiresGateway={entry.requiresGateway}
+          onSelect={setSelected}
+        />
+      ))}
     </div>
   );
 
-  const enabledKeyed = keyedProviders.filter(isActive);
-  const disabledKeyed = keyedProviders.filter((p) => !isActive(p));
-  const enabledRouted = routedProviders.filter(isActive);
-  const disabledRouted = routedProviders.filter((p) => !isActive(p));
-
   return (
-    <div className="space-y-6">
-      {(enabledKeyed.length > 0 || enabledRouted.length > 0) && (
-        <section className="space-y-2.5">
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold">Enabled</h3>
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-secondary text-muted-foreground">
-              {enabledKeyed.length + enabledRouted.length}
-            </span>
-          </div>
-          {enabledKeyed.length > 0 && renderGroup(enabledKeyed, false)}
-          {enabledRouted.length > 0 && renderGroup(enabledRouted, true)}
-        </section>
-      )}
+    <div className="flex flex-col md:flex-row gap-4 md:gap-5">
+      <ProviderRail
+        entries={entries}
+        selected={selected}
+        onSelect={setSelected}
+        search={search}
+        setSearch={setSearch}
+        isActive={isActive}
+      />
 
-      {(disabledKeyed.length > 0 || disabledRouted.length > 0) && (
-        <section className="space-y-2.5">
-          <div className="flex items-center gap-2">
-            <h3 className="text-sm font-semibold">Not configured</h3>
-            <span className="text-[11px] px-1.5 py-0.5 rounded bg-secondary text-muted-foreground">
-              {disabledKeyed.length + disabledRouted.length}
-            </span>
+      <div className="flex-1 min-w-0">
+        {selected ? (
+          <ProviderDetail
+            provider={selected}
+            keyField={keyFieldOf(selected)}
+            providerModels={modelsByProvider.get(selected) || []}
+            requiresGateway={requiresGatewayOf(selected)}
+            onBack={() => setSelected(null)}
+          />
+        ) : (
+          <div className="space-y-6">
+            {enabledEntries.length > 0 && (
+              <section className="space-y-2.5">
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-semibold">Enabled</h3>
+                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-secondary text-muted-foreground">
+                    {enabledEntries.length}
+                  </span>
+                </div>
+                {renderCards(enabledEntries)}
+              </section>
+            )}
+
+            <section className="space-y-2.5">
+              <div className="flex items-center gap-2">
+                <h3 className="text-sm font-semibold">Disabled</h3>
+                <span className="text-[11px] px-1.5 py-0.5 rounded bg-secondary text-muted-foreground">
+                  {disabledEntries.length}
+                </span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                Providers are off by default. Enable one (and add its API key) to make its models available in the
+                model picker.
+              </p>
+              {disabledEntries.length > 0 && renderCards(disabledEntries)}
+            </section>
           </div>
-          <p className="text-xs text-muted-foreground">
-            Add an API key (or enable the provider) to make its models available in the model picker.
-          </p>
-          {disabledKeyed.length > 0 && renderGroup(disabledKeyed, false)}
-          {disabledRouted.length > 0 && renderGroup(disabledRouted, true)}
-        </section>
-      )}
+        )}
+      </div>
     </div>
   );
 }
@@ -397,7 +635,7 @@ export function SearchKeysSection() {
       <div className="mb-3 space-y-1">
         <h3 className="text-sm font-semibold">Search &amp; infrastructure keys</h3>
         <p className="text-xs text-muted-foreground">
-          Used for web search, scraping, and retrieval. Keys are stored locally in this browser.
+          Used for web search, scraping, and retrieval. Keys are stored encrypted on the server, scoped to your account.
         </p>
       </div>
       <div className="divide-y divide-border/50">

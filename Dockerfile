@@ -8,6 +8,7 @@ FROM node:22-alpine AS base
 FROM base AS deps
 # Installing libc6-compat for Alpine Linux compatibility with certain Node.js packages
 # Required for some npm packages that have native dependencies
+ENV NEXT_TELEMETRY_DISABLED=1
 RUN apk add --no-cache libc6-compat
 
 WORKDIR /app
@@ -21,6 +22,7 @@ RUN corepack enable pnpm && pnpm i;
 # This stage builds the Next.js application
 FROM base AS builder
 WORKDIR /app
+ENV NEXT_TELEMETRY_DISABLED=1
 # Copy node_modules from deps stage
 COPY --from=deps /app/node_modules ./node_modules
 # Copy all source files
@@ -38,6 +40,7 @@ WORKDIR /app
 
 # Set production environment
 ENV NODE_ENV=production
+ENV NEXT_TELEMETRY_DISABLED=1
 
 # Create a non-root user for security
 RUN addgroup -g 1001 -S nodejs

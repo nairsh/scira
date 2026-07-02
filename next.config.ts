@@ -2,6 +2,8 @@ import type { NextConfig } from 'next';
 import { fileURLToPath } from 'node:url';
 import { createJiti } from 'jiti';
 
+process.env.NEXT_TELEMETRY_DISABLED = '1';
+
 const jiti = createJiti(fileURLToPath(import.meta.url));
 
 jiti.import('./env/server.ts');

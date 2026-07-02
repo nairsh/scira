@@ -1,53 +1,56 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Model, ModelProvider } from '@/ai/models';
 import { getModelProvider } from '@/ai/models';
+import { getProviderKeysAction, saveProviderKeysAction } from '@/app/actions';
 import {
   type ProviderApiKeys,
   type ProviderSettingsMap,
   type ServerConfiguredProviders,
   KEYED_MODEL_PROVIDERS,
-  PROVIDER_KEYS_STORAGE_KEY,
   PROVIDER_SETTINGS_STORAGE_KEY,
-  clearStoredProviderKeys,
-  getStoredProviderKeys,
+  isProviderEnabled,
   getStoredProviderSettings,
-  setStoredProviderKeys,
   setStoredProviderSettings,
 } from '@/lib/local-settings';
 
-/** Locally stored provider API keys, synced across tabs/components. */
+const PROVIDER_KEYS_QUERY_KEY = ['provider-api-keys'] as const;
+
+const EMPTY_KEYS: ProviderApiKeys = {};
+
+/**
+ * Per-user provider API keys, stored server-side (encrypted) and cached via
+ * React Query. Signature matches the previous localStorage-backed hook so
+ * consumers are unchanged: [keys, setKeys, clearKeys].
+ */
 export function useProviderKeys(): [ProviderApiKeys, (keys: ProviderApiKeys) => void, () => void] {
-  const [keys, setKeysState] = useState<ProviderApiKeys>(() => getStoredProviderKeys());
+  const queryClient = useQueryClient();
+  const { data } = useQuery({
+    queryKey: PROVIDER_KEYS_QUERY_KEY,
+    queryFn: () => getProviderKeysAction(),
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
 
-  useEffect(() => {
-    const handleStorage = (e: StorageEvent) => {
-      if (e.key === PROVIDER_KEYS_STORAGE_KEY) setKeysState(getStoredProviderKeys());
-    };
-    const handleCustom = (e: Event) => {
-      if ((e as CustomEvent).detail?.key === PROVIDER_KEYS_STORAGE_KEY) setKeysState(getStoredProviderKeys());
-    };
-    window.addEventListener('storage', handleStorage);
-    window.addEventListener('localStorage-change', handleCustom);
-    return () => {
-      window.removeEventListener('storage', handleStorage);
-      window.removeEventListener('localStorage-change', handleCustom);
-    };
-  }, []);
+  const persist = useCallback(
+    (next: ProviderApiKeys) => {
+      // Optimistic cache update so the UI reflects the change immediately.
+      queryClient.setQueryData(PROVIDER_KEYS_QUERY_KEY, next);
+      void saveProviderKeysAction(next)
+        .catch(() => {})
+        .finally(() => {
+          queryClient.invalidateQueries({ queryKey: PROVIDER_KEYS_QUERY_KEY });
+        });
+    },
+    [queryClient],
+  );
 
-  const setKeys = useCallback((next: ProviderApiKeys) => {
-    setStoredProviderKeys(next);
-    setKeysState(getStoredProviderKeys());
-  }, []);
+  const setKeys = useCallback((next: ProviderApiKeys) => persist(next), [persist]);
+  const clearKeys = useCallback(() => persist({}), [persist]);
 
-  const clearKeys = useCallback(() => {
-    clearStoredProviderKeys();
-    setKeysState({});
-  }, []);
-
-  return [keys, setKeys, clearKeys];
+  return [data ?? EMPTY_KEYS, setKeys, clearKeys];
 }
 
 async function fetchServerConfiguredProviders(): Promise<ServerConfiguredProviders | null> {
@@ -93,9 +96,11 @@ export function useConfiguredProviders() {
 
 /** Per-provider enable/model preferences, synced across tabs/components. */
 export function useProviderSettings(): [ProviderSettingsMap, (next: ProviderSettingsMap) => void] {
-  const [settings, setSettingsState] = useState<ProviderSettingsMap>(() => getStoredProviderSettings());
+  const [settings, setSettingsState] = useState<ProviderSettingsMap>({});
 
   useEffect(() => {
+    setSettingsState(getStoredProviderSettings());
+
     const handleStorage = (e: StorageEvent) => {
       if (e.key === PROVIDER_SETTINGS_STORAGE_KEY) setSettingsState(getStoredProviderSettings());
     };
@@ -129,7 +134,7 @@ export function useModelAvailability() {
 
   const isProviderActive = useCallback(
     (provider: ModelProvider): boolean => {
-      if (providerSettings[provider]?.enabled === false) return false;
+      if (!isProviderEnabled(providerSettings[provider])) return false;
       return isModelProviderConfigured(provider);
     },
     [providerSettings, isModelProviderConfigured],

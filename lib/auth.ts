@@ -64,8 +64,13 @@ export const polarClient = new Polar({
   ...(process.env.NODE_ENV === 'production' ? {} : { server: 'sandbox' }),
 });
 
+// TODO(auth): payments are disabled in the self-hosted build. The DodoPayments
+// constructor throws on an empty bearerToken, which would crash any route that
+// imports this module (e.g. /api/search) even though payments are never called.
+// Fall back to a placeholder so construction can't crash chat; real payment
+// calls would still fail loudly if ever invoked without a configured key.
 export const dodoPayments = new DodoPayments({
-  bearerToken: process.env.DODO_PAYMENTS_API_KEY!,
+  bearerToken: process.env.DODO_PAYMENTS_API_KEY || 'self-host-disabled-placeholder',
   ...(process.env.NODE_ENV === 'production' ? { environment: 'live_mode' } : { environment: 'test_mode' }),
 });
 
@@ -207,6 +212,12 @@ async function handleSubscriptionWebhook(payload: any, status: string) {
 export const auth = betterAuth({
   appName: 'scira',
   baseURL: process.env.NODE_ENV === 'production' ? process.env.BETTER_AUTH_BASE_URL : 'http://localhost:3000',
+  // Self-hosted email/password sign-in (no external OAuth provider required).
+  emailAndPassword: {
+    enabled: true,
+    // Self-host: no email service wired up, so don't block sign-in on verification.
+    requireEmailVerification: false,
+  },
   rateLimit: {
     max: 100,
     window: 60,
@@ -280,14 +291,10 @@ export const auth = betterAuth({
             {
               productId:
                 process.env.NEXT_PUBLIC_STARTER_TIER ||
-                (() => {
-                  throw new Error('NEXT_PUBLIC_STARTER_TIER environment variable is required');
-                })(),
+                'self-host-disabled',
               slug:
                 process.env.NEXT_PUBLIC_STARTER_SLUG ||
-                (() => {
-                  throw new Error('NEXT_PUBLIC_STARTER_SLUG environment variable is required');
-                })(),
+                'self-host-disabled',
             },
           ],
           successUrl: `/success`,
@@ -298,9 +305,7 @@ export const auth = betterAuth({
         webhooks({
           secret:
             process.env.POLAR_WEBHOOK_SECRET ||
-            (() => {
-              throw new Error('POLAR_WEBHOOK_SECRET environment variable is required');
-            })(),
+            'self-host-disabled',
           onPayload: async ({ data, type }) => {
             if (
               type === 'subscription.created' ||
@@ -436,33 +441,27 @@ export const auth = betterAuth({
     }),
     dodopayments({
       client: dodoPayments,
-      createCustomerOnSignUp: true,
+      // TODO(auth): self-host has no DodoPayments account; creating a customer on
+      // sign-up hits the API with a dummy key and 500s the whole sign-up. Disabled.
+      createCustomerOnSignUp: false,
       use: [
         dodocheckout({
           products: [
             {
               productId:
                 process.env.NEXT_PUBLIC_PREMIUM_TIER ||
-                (() => {
-                  throw new Error('NEXT_PUBLIC_PREMIUM_TIER environment variable is required');
-                })(),
+                'self-host-disabled',
               slug:
                 process.env.NEXT_PUBLIC_PREMIUM_SLUG ||
-                (() => {
-                  throw new Error('NEXT_PUBLIC_PREMIUM_SLUG environment variable is required');
-                })(),
+                'self-host-disabled',
             },
             {
               productId:
                 process.env.NEXT_PUBLIC_MAX_TIER ||
-                (() => {
-                  throw new Error('NEXT_PUBLIC_MAX_TIER environment variable is required');
-                })(),
+                'self-host-disabled',
               slug:
                 process.env.NEXT_PUBLIC_MAX_SLUG ||
-                (() => {
-                  throw new Error('NEXT_PUBLIC_MAX_SLUG environment variable is required');
-                })(),
+                'self-host-disabled',
             },
           ],
           successUrl: '/success',

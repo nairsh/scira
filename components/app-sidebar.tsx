@@ -3,7 +3,7 @@
 import React, { memo, useMemo, Suspense } from 'react';
 import Link from 'next/link';
 import { SidebarSettingsNav } from '@/components/settings/settings-nav';
-import { usePathname, useRouter } from 'next/navigation';
+import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   PlusIcon,
   GearIcon,
@@ -420,6 +420,7 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
   }, [isMobile, setOpenMobile]);
 
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const [renameTarget, setRenameTarget] = React.useState<{ id: string; title?: string | null } | null>(null);
   const [renameValue, setRenameValue] = React.useState('');
@@ -692,28 +693,6 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
               >
                 <PlusIcon size={18} weight="bold" />
                 <span className="group-data-[collapsible=icon]:hidden">New Search</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
-
-          {/* Settings */}
-          <SidebarMenuItem>
-            <SidebarMenuButton
-              asChild
-              tooltip="Settings"
-              className={cn(
-                'hover:bg-primary/10 transition-all duration-200',
-                pathname === '/settings' ? 'bg-primary/15 text-foreground font-medium' : '',
-              )}
-            >
-              <Link
-                prefetch
-                href="/settings"
-                onClick={closeMobileSidebar}
-                className="flex items-center gap-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:w-full"
-              >
-                <GearIcon size={18} weight="regular" />
-                <span className="group-data-[collapsible=icon]:hidden">Settings</span>
               </Link>
             </SidebarMenuButton>
           </SidebarMenuItem>
@@ -1185,10 +1164,31 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
         </SidebarMenu>
       </SidebarContent>
 
-      {/* Footer - User Account with Dropdown Menu (hidden while auth is disabled) */}
-      {user && (
-        <SidebarFooter className="group-data-[collapsible=icon]:border-none border-t border-border p-0 gap-0">
-          <SidebarMenu className="gap-0">
+      <SidebarFooter className="p-0 gap-0 pb-3">
+        <SidebarMenu className="gap-0">
+          <SidebarMenuItem className="-mt-1 px-2 group-data-[collapsible=icon]:px-0">
+            <SidebarMenuButton
+              asChild
+              tooltip="Settings"
+              className={cn(
+                'hover:bg-primary/10 transition-all duration-200',
+                pathname === '/settings' && !searchParams.get('tab')
+                  ? 'bg-primary/15 text-foreground font-medium'
+                  : '',
+              )}
+            >
+              <Link
+                prefetch
+                href="/settings"
+                onClick={closeMobileSidebar}
+                className="flex items-center gap-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:w-full"
+              >
+                <GearIcon size={18} weight="regular" />
+                <span className="group-data-[collapsible=icon]:hidden">Settings</span>
+              </Link>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+          {user && (
             <SidebarMenuItem>
               {/* Expanded state - full user card as dropdown trigger */}
               <div className="group-data-[collapsible=icon]:hidden">
@@ -1323,9 +1323,9 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
                 </DropdownMenu>
               </div>
             </SidebarMenuItem>
-          </SidebarMenu>
-        </SidebarFooter>
-      )}
+          )}
+        </SidebarMenu>
+      </SidebarFooter>
 
       {user && (
         <>

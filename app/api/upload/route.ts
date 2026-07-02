@@ -318,10 +318,14 @@ export async function POST(request: NextRequest) {
 
     // Rate-limit unauthenticated uploads by IP
     if (!isAuthenticated) {
-      const identifier = getClientIdentifier(request);
-      const { success } = await unauthenticatedRateLimit.limit(identifier);
-      if (!success) {
-        return NextResponse.json({ error: 'Too many requests' }, { status: 429 });
+      try {
+        const identifier = getClientIdentifier(request);
+        const { success } = await unauthenticatedRateLimit.limit(identifier);
+        if (!success) {
+          return NextResponse.json({ error: 'Too many requests' }, { status: 429 });
+        }
+      } catch (error) {
+        console.warn('Upload rate limit unavailable, allowing request:', error);
       }
     }
 

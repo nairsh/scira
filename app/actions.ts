@@ -100,6 +100,28 @@ export async function getLightweightUser() {
   return await getLightweightUserAuth();
 }
 
+// Provider API keys — stored server-side (encrypted), scoped to the current user.
+export async function getProviderKeysAction(): Promise<import('@/lib/local-settings').ProviderApiKeys> {
+  'use server';
+
+  const auth = await getLightweightUserAuth();
+  if (!auth?.userId) return {};
+  const { getUserProviderKeys } = await import('@/lib/server-provider-keys');
+  return getUserProviderKeys(auth.userId);
+}
+
+export async function saveProviderKeysAction(
+  keys: import('@/lib/local-settings').ProviderApiKeys,
+): Promise<{ success: boolean; error?: string }> {
+  'use server';
+
+  const auth = await getLightweightUserAuth();
+  if (!auth?.userId) return { success: false, error: 'Not signed in' };
+  const { saveUserProviderKeys } = await import('@/lib/server-provider-keys');
+  await saveUserProviderKeys(auth.userId, keys);
+  return { success: true };
+}
+
 // Fetch chat meta with user details (server action for client use via React Query)
 export async function getChatMeta(chatId: string, viewerUserId?: string) {
   'use server';

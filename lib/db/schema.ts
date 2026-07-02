@@ -534,6 +534,21 @@ export const userMcpServer = pgTable(
   ],
 );
 
+// Per-user provider API keys, stored server-side (encrypted at rest) instead of
+// in the browser. `encryptedKeys` is an AES-256-GCM blob of a ProviderApiKeys JSON.
+export const userProviderKey = pgTable('user_provider_key', {
+  id: text('id')
+    .primaryKey()
+    .$defaultFn(() => generateId()),
+  userId: text('user_id')
+    .notNull()
+    .unique()
+    .references(() => user.id, { onDelete: 'cascade' }),
+  encryptedKeys: text('encrypted_keys').notNull(),
+  createdAt: timestamp('created_at').notNull().defaultNow(),
+  updatedAt: timestamp('updated_at').notNull().defaultNow(),
+});
+
 export const userRelations = relations(user, ({ many }) => ({
   sessions: many(session),
   accounts: many(account),

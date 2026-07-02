@@ -89,6 +89,19 @@ export const KEYED_MODEL_PROVIDERS: Partial<Record<ModelProvider, ProviderKeyId>
   mistral: 'mistral',
 };
 
+/**
+ * Default ("normal") API endpoint for each keyed provider. Shown as the
+ * placeholder in the API Proxy URL field so users know what the base URL
+ * defaults to when left blank. Sourced from each provider's public API.
+ */
+export const PROVIDER_DEFAULT_API_URLS: Partial<Record<ModelProvider, string>> = {
+  openai: 'https://api.openai.com/v1',
+  anthropic: 'https://api.anthropic.com',
+  google: 'https://generativelanguage.googleapis.com/v1beta',
+  xai: 'https://api.x.ai/v1',
+  mistral: 'https://api.mistral.ai/v1',
+};
+
 export function getStoredProviderKeys(): ProviderApiKeys {
   if (typeof window === 'undefined') return {};
   try {
@@ -134,17 +147,28 @@ export function clearStoredProviderKeys(): void {
 
 /**
  * Per-provider preferences for the model picker.
- * - `enabled` — undefined defaults to true; false hides the provider's models
- *   everywhere even when a key is configured.
+ * - `enabled` — providers are OFF by default (opt-in). Only `enabled === true`
+ *   makes a provider's models available; undefined/false keeps it hidden even
+ *   when a key is configured.
  * - `models` — enabled model values for the provider; undefined means all of
  *   the provider's models are enabled.
  */
 export interface ProviderPrefs {
   enabled?: boolean;
   models?: string[];
+  /** Optional API proxy/base URL override; empty falls back to the provider default. */
+  baseUrl?: string;
 }
 
 export type ProviderSettingsMap = Partial<Record<ModelProvider, ProviderPrefs>>;
+
+/**
+ * Whether a provider is turned on. Providers are opt-in: a provider counts as
+ * enabled only when its preferences explicitly set `enabled: true`.
+ */
+export function isProviderEnabled(prefs: ProviderPrefs | undefined): boolean {
+  return prefs?.enabled === true;
+}
 
 export const PROVIDER_SETTINGS_STORAGE_KEY = 'scira-provider-settings';
 
@@ -172,8 +196,26 @@ export function setStoredProviderSettings(settings: ProviderSettingsMap): void {
 /** Header used to send user-configured keys to the search API. */
 export const PROVIDER_KEYS_HEADER = 'x-provider-api-keys';
 
+/** Header used to send user-configured API proxy/base URLs to the search API. */
+export const PROVIDER_BASE_URLS_HEADER = 'x-provider-base-urls';
+
 /** Serialized keys for the request header, or undefined when none are set. */
 export function getProviderKeysHeaderValue(): string | undefined {
   const keys = getStoredProviderKeys();
   return Object.keys(keys).length > 0 ? JSON.stringify(keys) : undefined;
+}
+
+/**
+ * Serialized per-provider API proxy/base URL overrides (keyed by ProviderKeyId,
+ * matching the keys header), or undefined when none are set. Only keyed model
+ * providers can carry a base URL override.
+ */
+export function getProviderBaseUrlsHeaderValue(): string | undefined {
+  const settings = getStoredProviderSettings();
+  const baseUrls: Partial<Record<ProviderKeyId, string>> = {};
+  for (const [provider, keyId] of Object.entries(KEYED_MODEL_PROVIDERS) as [ModelProvider, ProviderKeyId][]) {
+    const url = settings[provider]?.baseUrl?.trim();
+    if (url) baseUrls[keyId] = url;
+  }
+  return Object.keys(baseUrls).length > 0 ? JSON.stringify(baseUrls) : undefined;
 }

@@ -65,7 +65,7 @@ import {
 // Hook imports
 import { useAutoResume } from '@/hooks/use-auto-resume';
 import { useLocalStorage } from '@/hooks/use-local-storage';
-import { PROVIDER_KEYS_HEADER, getProviderKeysHeaderValue } from '@/lib/local-settings';
+import { PROVIDER_BASE_URLS_HEADER, getProviderBaseUrlsHeaderValue } from '@/lib/local-settings';
 import { useUsageData } from '@/hooks/use-usage-data';
 import { useUser } from '@/contexts/user-context';
 import { useOptimizedScroll } from '@/hooks/use-optimized-scroll';
@@ -601,11 +601,16 @@ const ChatInterface = memo(
         prepareSendMessagesRequest({ messages, body }) {
           const latestUserMessage = [...messages].reverse().find((message) => message.role === 'user');
           const shouldTrimRequestHistory = Boolean(user && !isTemporaryChatRef.current && latestUserMessage);
-          // User-configured provider API keys from Settings (local-first storage).
-          const providerKeysHeader = getProviderKeysHeaderValue();
+          // Provider API keys now live server-side (encrypted, per user) and are
+          // loaded in the API route — they are no longer sent from the client.
+          // Only the non-secret per-provider base-URL preference travels here.
+          const providerBaseUrlsHeader = getProviderBaseUrlsHeaderValue();
+          const providerHeaders = {
+            ...(providerBaseUrlsHeader ? { [PROVIDER_BASE_URLS_HEADER]: providerBaseUrlsHeader } : {}),
+          };
 
           return {
-            ...(providerKeysHeader ? { headers: { [PROVIDER_KEYS_HEADER]: providerKeysHeader } } : {}),
+            ...(Object.keys(providerHeaders).length > 0 ? { headers: providerHeaders } : {}),
             body: {
               id: chatId,
               messages: shouldTrimRequestHistory && latestUserMessage ? [latestUserMessage] : messages,

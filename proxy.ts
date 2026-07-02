@@ -2,10 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSessionCookie } from 'better-auth/cookies';
 
 const authRoutes = ['/sign-in', '/sign-up'];
-// TODO(auth): Authentication is temporarily disabled for the self-hosted build.
-// Restore ['/settings', '/searches'] (and the /settings guard below) to
-// re-enable route protection.
-const protectedRoutes: string[] = [];
+const protectedRoutes: string[] = ['/settings', '/searches'];
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -35,10 +32,8 @@ export async function proxy(request: NextRequest) {
 
   const sessionCookie = getSessionCookie(request);
 
-  // TODO(auth): /settings is open while authentication is disabled. Restore the
-  // sessionCookie redirect here to protect it again.
-  if (pathname === '/settings') {
-    return NextResponse.next();
+  if (pathname === '/settings' && !sessionCookie) {
+    return NextResponse.redirect(new URL('/sign-in', request.url));
   }
 
   // If user is authenticated but trying to access auth routes

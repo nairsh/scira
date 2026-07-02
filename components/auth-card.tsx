@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { parseAsString, useQueryState } from 'nuqs';
+import { useRouter } from 'next/navigation';
 import { authClient, signIn } from '@/lib/auth-client';
 import { Loader2, Sparkles } from 'lucide-react';
 import Link from 'next/link';
@@ -115,13 +116,56 @@ const SignInButton = ({ title, provider, loading, setLoading, callbackURL, icon,
 
 export default function AuthCard({ title, description, mode = 'sign-in' }: AuthCardProps) {
   const [redirect] = useQueryState('redirect', parseAsString.withDefault('/'));
+  const router = useRouter();
   const [githubLoading, setGithubLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
   const [twitterLoading, setTwitterLoading] = useState(false);
   const [microsoftLoading, setMicrosoftLoading] = useState(false);
 
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [emailLoading, setEmailLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
   const lastMethod = authClient.getLastUsedLoginMethod();
   const callbackURL = redirect;
+
+  const handleEmailAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setEmailLoading(true);
+    try {
+      if (mode === 'sign-up') {
+        const { error: signUpError } = await authClient.signUp.email({
+          email,
+          password,
+          name: name.trim() || email.split('@')[0],
+        });
+        if (signUpError) {
+          setError(signUpError.message || 'Could not create account');
+          return;
+        }
+      } else {
+        const { error: signInError } = await authClient.signIn.email({ email, password });
+        if (signInError) {
+          setError(signInError.message || 'Invalid email or password');
+          return;
+        }
+      }
+      router.push(callbackURL);
+      router.refresh();
+    } catch {
+      setError('Something went wrong. Please try again.');
+    } finally {
+      setEmailLoading(false);
+    }
+  };
+
+  const inputClassName =
+    'w-full h-12 px-4 text-sm bg-background border border-border/60 rounded-xl outline-none ' +
+    'placeholder:text-muted-foreground/60 focus:border-foreground/20 focus:ring-2 focus:ring-primary/10 ' +
+    'transition-all duration-200 disabled:opacity-50';
 
   return (
     <div className="w-full max-w-sm mx-auto">
@@ -141,6 +185,58 @@ export default function AuthCard({ title, description, mode = 'sign-in' }: AuthC
           ))}
         </div>
       )}
+
+      {/* Email / password form */}
+      <form onSubmit={handleEmailAuth} className="space-y-3 mb-4">
+        {mode === 'sign-up' && (
+          <input
+            type="text"
+            autoComplete="name"
+            placeholder="Name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            disabled={emailLoading}
+            className={inputClassName}
+          />
+        )}
+        <input
+          type="email"
+          autoComplete="email"
+          required
+          placeholder="Email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+          disabled={emailLoading}
+          className={inputClassName}
+        />
+        <input
+          type="password"
+          autoComplete={mode === 'sign-up' ? 'new-password' : 'current-password'}
+          required
+          minLength={8}
+          placeholder="Password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+          disabled={emailLoading}
+          className={inputClassName}
+        />
+        {error && <p className="text-xs text-destructive px-1">{error}</p>}
+        <button
+          type="submit"
+          disabled={emailLoading}
+          className="relative w-full h-12 text-sm bg-primary text-primary-foreground rounded-xl hover:bg-primary/90 active:scale-[0.99] transition-all duration-200 disabled:opacity-50 disabled:cursor-not-allowed flex items-center justify-center gap-2 font-medium"
+        >
+          {emailLoading && <Loader2 className="w-4 h-4 animate-spin" />}
+          {mode === 'sign-up' ? 'Create account' : 'Sign in'}
+        </button>
+      </form>
+
+      {/* Divider */}
+      <div className="flex items-center gap-3 mb-4">
+        <div className="h-px flex-1 bg-border/60" />
+        <span className="text-[11px] uppercase tracking-wider text-muted-foreground/60">or</span>
+        <div className="h-px flex-1 bg-border/60" />
+      </div>
 
       {/* Auth Buttons */}
       <div className="space-y-3">

@@ -5,7 +5,7 @@ import { Redis } from '@upstash/redis';
 export const unauthenticatedRateLimit = new Ratelimit({
   redis: Redis.fromEnv(),
   limiter: Ratelimit.slidingWindow(25, '7 d'), // 25 requests per 1 week
-  analytics: true,
+  analytics: false,
   prefix: '@upstash/ratelimit:unauth',
 });
 

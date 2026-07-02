@@ -88,22 +88,34 @@ export interface UserProviderKeys {
   groq?: string;
   xai?: string;
   mistral?: string;
+  /** Optional per-provider API proxy/base URL overrides (from Settings). */
+  baseUrls?: {
+    openai?: string;
+    anthropic?: string;
+    google?: string;
+    xai?: string;
+    mistral?: string;
+  };
 }
 
 // When a key is undefined, each SDK falls back to its usual env variable
 // (OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, ...).
+// When a baseURL is undefined, each SDK falls back to its default endpoint.
 function buildSciraProvider(keys: UserProviderKeys = {}) {
-  const xai = createXai({ apiKey: keys.xai });
+  const baseUrls = keys.baseUrls ?? {};
+  const xai = createXai({ apiKey: keys.xai, baseURL: baseUrls.xai });
   const groq = createGroq({ apiKey: keys.groq });
-  const google = createGoogleGenerativeAI({ apiKey: keys.google });
-  const anthropic = createAnthropic({ apiKey: keys.anthropic });
-  const mistral = createMistral({ apiKey: keys.mistral });
+  const google = createGoogleGenerativeAI({ apiKey: keys.google, baseURL: baseUrls.google });
+  const anthropic = createAnthropic({ apiKey: keys.anthropic, baseURL: baseUrls.anthropic });
+  const mistral = createMistral({ apiKey: keys.mistral, baseURL: baseUrls.mistral });
   const openai = createOpenAI({
     apiKey: keys.openai,
+    baseURL: baseUrls.openai,
     fetch: wsFetch,
   });
   const openai_2 = createOpenAI({
     apiKey: keys.openai ?? process.env.OPENAI_API_KEY_2,
+    baseURL: baseUrls.openai,
     fetch: wsFetch,
   });
 
@@ -510,8 +522,18 @@ const providerCache = new Map<string, ReturnType<typeof buildSciraProvider>>();
 const PROVIDER_CACHE_MAX = 20;
 
 export function getSciraProvider(keys?: UserProviderKeys) {
-  if (!keys || Object.values(keys).every((value) => !value)) return scira;
-  const cacheKey = JSON.stringify([keys.openai, keys.anthropic, keys.google, keys.groq, keys.xai, keys.mistral]);
+  const hasKey = keys && (['openai', 'anthropic', 'google', 'groq', 'xai', 'mistral'] as const).some((id) => keys[id]);
+  const hasBaseUrl = keys?.baseUrls && Object.values(keys.baseUrls).some(Boolean);
+  if (!keys || (!hasKey && !hasBaseUrl)) return scira;
+  const cacheKey = JSON.stringify([
+    keys.openai,
+    keys.anthropic,
+    keys.google,
+    keys.groq,
+    keys.xai,
+    keys.mistral,
+    keys.baseUrls,
+  ]);
   const cached = providerCache.get(cacheKey);
   if (cached) return cached;
   const provider = buildSciraProvider(keys);

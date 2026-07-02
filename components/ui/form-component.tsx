@@ -51,8 +51,6 @@ import { MagicEditIcon } from '@/components/ui/magic-edit-icon';
 import { ProcessorIcon } from '@/components/ui/processor-icon';
 import { Dialog, DialogContent, DialogTitle, DialogHeader, DialogDescription } from '@/components/ui/dialog';
 import { cn, SearchGroup, SearchGroupId, getSearchGroups, SearchProvider } from '@/lib/utils';
-
-import { track } from '@vercel/analytics';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { ComprehensiveUserData } from '@/hooks/use-user-data';
 import { enhancePrompt, getDiscountConfigAction, getUserCountryCode } from '@/app/actions';
@@ -5056,9 +5054,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
 
     if (input.trim() || attachments.length > 0) {
       haptics.trigger('medium');
-      track('model_selected', {
-        model: selectedModel,
-      });
 
       onBeforeSubmit?.();
       setHasSubmitted(true);
@@ -5366,7 +5361,7 @@ const FormComponent: React.FC<FormComponentProps> = ({
             hasInteracted ? 'z-50' : 'z-10',
             isDragging && 'ring-1 ring-border',
             attachments.length > 0 || uploadQueue.length > 0
-              ? 'bg-primary/5 border border-ring/20 backdrop-blur-md! p-1 shadow-none!'
+              ? 'bg-muted border border-ring/20 p-1 shadow-none!'
               : 'bg-transparent',
           )}
           onDragOver={handleDragOver}
@@ -6134,7 +6129,10 @@ const FormComponent: React.FC<FormComponentProps> = ({
                                 animate={{ opacity: 1, x: 0, scale: 1 }}
                                 exit={{ opacity: 0, x: -4, scale: 0.97 }}
                                 transition={{ duration: 0.12, ease: 'easeOut' }}
-                                className="absolute left-full top-0 ml-1 w-52 rounded-lg bg-popover border border-border/60 shadow-lg z-50 p-1 overflow-y-auto max-h-80"
+                                // Anchor to the bottom so the submenu grows upward, matching the
+                                // plus menu (which opens upward from the bottom-of-screen input) and
+                                // avoiding clipping past the viewport bottom.
+                                className="absolute left-full bottom-0 ml-1 w-52 rounded-lg bg-popover border border-border/60 shadow-lg z-50 p-1 overflow-y-auto max-h-80"
                               >
                                 {plusMenuGroups.map((group) => {
                                   const sel = selectedGroup === group.id && !isExtreme;

@@ -182,7 +182,8 @@ function TryAgainIcon(props: React.SVGProps<SVGSVGElement>) {
 }
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
-import { getModelConfig } from '@/ai/models';
+import { getModelConfig, getModelProvider } from '@/ai/models';
+import { ProviderIcon } from '@/components/ui/model-selector';
 import { ComprehensiveUserData } from '@/lib/user-data-server';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Spinner } from '../ui/spinner';
@@ -2437,6 +2438,7 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
     const meta = message?.metadata;
     const modelConfig = meta?.model ? getModelConfig(meta.model) : null;
     const modelLabel = modelConfig?.label ?? meta?.model ?? null;
+    const modelProvider = meta?.model ? getModelProvider(meta.model) : null;
     const tokenTotal = (meta?.totalTokens ?? (meta?.inputTokens ?? 0) + (meta?.outputTokens ?? 0)) || null;
     const inputCount = meta?.inputTokens ?? null;
     const outputCount = meta?.outputTokens ?? null;
@@ -3120,65 +3122,8 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
                     </DropdownMenuContent>
                   </DropdownMenu>
                 )}
-              </div>
 
-              {/* Right side - Message metadata */}
-              <div className="flex items-center gap-1.5">
-                {sourceItems.length > 0 &&
-                  (isMobile ? (
-                    <Drawer>
-                      <DrawerTrigger asChild>
-                        <Button variant="ghost" className={cn(sourceDialogTriggerClassName, 'w-auto gap-1.5')}>
-                          <Globe className="h-3.5 w-3.5" />
-                          <span>Sources</span>
-                          <span className="text-[11px] text-muted-foreground tabular-nums">{sourceItems.length}</span>
-                        </Button>
-                      </DrawerTrigger>
-                      <DrawerContent className="max-h-[85vh]">
-                        <DrawerHeader>
-                          <DrawerTitle className="flex items-center gap-2 text-base">
-                            <Globe className="h-4 w-4 text-muted-foreground" />
-                            Sources
-                          </DrawerTitle>
-                          <p className="text-sm text-muted-foreground text-pretty">
-                            References used to generate this response.
-                          </p>
-                        </DrawerHeader>
-                        <div className={cn(sourcePanelBodyClassName, 'px-4')}>
-                          <div className={sourcePanelListClassName}>
-                            {sourceItems.map((source, index) => renderSourceEntry(source, index))}
-                          </div>
-                        </div>
-                      </DrawerContent>
-                    </Drawer>
-                  ) : (
-                    <Dialog>
-                      <DialogTrigger asChild>
-                        <Button variant="ghost" className={cn(sourceDialogTriggerClassName, 'w-auto gap-1.5')}>
-                          <Globe className="h-3.5 w-3.5" />
-                          <span>Sources</span>
-                          <span className="text-[11px] text-muted-foreground tabular-nums">{sourceItems.length}</span>
-                        </Button>
-                      </DialogTrigger>
-                      <DialogContent className="sm:max-w-xl">
-                        <DialogHeader>
-                          <DialogTitle className="flex items-center gap-2 text-base">
-                            <Globe className="h-4 w-4 text-muted-foreground" />
-                            Sources
-                          </DialogTitle>
-                          <p className="text-sm text-muted-foreground text-pretty">
-                            References used to generate this response.
-                          </p>
-                        </DialogHeader>
-                        <div className={cn(sourcePanelBodyClassName, 'max-h-[60vh] pr-1')}>
-                          <div className={sourcePanelListClassName}>
-                            {sourceItems.map((source, index) => renderSourceEntry(source, index))}
-                          </div>
-                        </div>
-                      </DialogContent>
-                    </Dialog>
-                  ))}
-
+                {/* Response info — sits beside Export; trigger shows the model provider icon */}
                 {meta && (
                   <HoverCard openDelay={0} closeDelay={100}>
                     <HoverCardTrigger asChild>
@@ -3187,14 +3132,19 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
                         size="icon"
                         className={cn(actionIconButtonClassName, 'touch-manipulation lg:pointer-events-auto')}
                         onTouchStart={() => {}}
+                        aria-label="Response info"
                       >
-                        <Info className="h-4 w-4" />
+                        {modelProvider ? (
+                          <ProviderIcon provider={modelProvider} size={16} />
+                        ) : (
+                          <Info className="h-4 w-4" />
+                        )}
                       </Button>
                     </HoverCardTrigger>
                     <HoverCardContent
                       className="w-72 max-w-[calc(100vw-2rem)]"
                       side="top"
-                      align="end"
+                      align="start"
                       sideOffset={8}
                       alignOffset={-8}
                       avoidCollisions={true}
@@ -3202,7 +3152,11 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
                     >
                       <div className="space-y-3">
                         <div className="flex items-center gap-2">
-                          <Info className="h-4 w-4" />
+                          {modelProvider ? (
+                            <ProviderIcon provider={modelProvider} size={16} />
+                          ) : (
+                            <Info className="h-4 w-4" />
+                          )}
                           <h4 className="font-semibold text-sm">Response Info</h4>
                         </div>
 
@@ -3264,6 +3218,64 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
                     </HoverCardContent>
                   </HoverCard>
                 )}
+              </div>
+
+              {/* Right side - Message metadata */}
+              <div className="flex items-center gap-1.5">
+                {sourceItems.length > 0 &&
+                  (isMobile ? (
+                    <Drawer>
+                      <DrawerTrigger asChild>
+                        <Button variant="ghost" className={cn(sourceDialogTriggerClassName, 'w-auto gap-1.5')}>
+                          <Globe className="h-3.5 w-3.5" />
+                          <span>Sources</span>
+                          <span className="text-[11px] text-muted-foreground tabular-nums">{sourceItems.length}</span>
+                        </Button>
+                      </DrawerTrigger>
+                      <DrawerContent className="max-h-[85vh]">
+                        <DrawerHeader>
+                          <DrawerTitle className="flex items-center gap-2 text-base">
+                            <Globe className="h-4 w-4 text-muted-foreground" />
+                            Sources
+                          </DrawerTitle>
+                          <p className="text-sm text-muted-foreground text-pretty">
+                            References used to generate this response.
+                          </p>
+                        </DrawerHeader>
+                        <div className={cn(sourcePanelBodyClassName, 'px-4')}>
+                          <div className={sourcePanelListClassName}>
+                            {sourceItems.map((source, index) => renderSourceEntry(source, index))}
+                          </div>
+                        </div>
+                      </DrawerContent>
+                    </Drawer>
+                  ) : (
+                    <Dialog>
+                      <DialogTrigger asChild>
+                        <Button variant="ghost" className={cn(sourceDialogTriggerClassName, 'w-auto gap-1.5')}>
+                          <Globe className="h-3.5 w-3.5" />
+                          <span>Sources</span>
+                          <span className="text-[11px] text-muted-foreground tabular-nums">{sourceItems.length}</span>
+                        </Button>
+                      </DialogTrigger>
+                      <DialogContent className="sm:max-w-xl">
+                        <DialogHeader>
+                          <DialogTitle className="flex items-center gap-2 text-base">
+                            <Globe className="h-4 w-4 text-muted-foreground" />
+                            Sources
+                          </DialogTitle>
+                          <p className="text-sm text-muted-foreground text-pretty">
+                            References used to generate this response.
+                          </p>
+                        </DialogHeader>
+                        <div className={cn(sourcePanelBodyClassName, 'max-h-[60vh] pr-1')}>
+                          <div className={sourcePanelListClassName}>
+                            {sourceItems.map((source, index) => renderSourceEntry(source, index))}
+                          </div>
+                        </div>
+                      </DialogContent>
+                    </Dialog>
+                  ))}
               </div>
             </div>
           )}

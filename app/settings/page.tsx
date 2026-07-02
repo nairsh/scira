@@ -41,7 +41,11 @@ function SettingsContent() {
     <div className="w-full">
       {/* Header — matches the compact page headers used elsewhere in the app */}
       <header className="sticky top-0 z-10 bg-background/95 backdrop-blur supports-backdrop-filter:bg-background/60 border-b border-border/40">
-        <div className="flex h-14 items-center gap-3 px-4 md:px-6 max-w-3xl mx-auto w-full">
+        <div
+          className={`flex h-14 items-center gap-3 px-4 md:px-6 mx-auto w-full ${
+            activeSection.value === 'providers' ? 'max-w-5xl' : 'max-w-3xl'
+          }`}
+        >
           <div className="md:hidden">
             <SidebarTrigger />
           </div>
@@ -50,7 +54,11 @@ function SettingsContent() {
         </div>
       </header>
 
-      <main className="flex-1 overflow-auto p-4 md:p-6 max-w-3xl mx-auto w-full space-y-5">
+      <main
+        className={`flex-1 overflow-auto p-4 md:p-6 mx-auto w-full space-y-5 ${
+          activeSection.value === 'providers' ? 'max-w-5xl' : 'max-w-3xl'
+        }`}
+      >
         {/* Mobile section picker — on desktop the app sidebar shows the sections */}
         <div className="md:hidden">
           <Select value={activeSection.value} onValueChange={setActiveTab}>
