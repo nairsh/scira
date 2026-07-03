@@ -10,7 +10,13 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { ProviderIcon } from '@/components/ui/model-selector';
-import { useModelAvailability, useProviderKeys, useProviderSettings } from '@/hooks/use-provider-keys';
+import {
+  useAvailableModels,
+  useModelAvailability,
+  useProviderKeys,
+  useProviderModelCatalogs,
+  useProviderSettings,
+} from '@/hooks/use-provider-keys';
 import {
   KEYED_MODEL_PROVIDERS,
   PROVIDER_DEFAULT_API_URLS,
@@ -19,11 +25,11 @@ import {
   type ProviderKeyField,
   type ProviderKeyId,
 } from '@/lib/local-settings';
-import { models, getModelProvider, PROVIDERS, type Model, type ModelProvider } from '@/ai/models';
+import { getModelProvider, PROVIDERS, type Model, type ModelProvider } from '@/ai/models';
 import { cn } from '@/lib/utils';
 
 /** All models grouped by UI provider, in registry order. */
-function groupModelsByProvider(): Map<ModelProvider, Model[]> {
+function groupModelsByProvider(models: Model[]): Map<ModelProvider, Model[]> {
   const grouped = new Map<ModelProvider, Model[]>();
   for (const model of models) {
     const provider = model.provider || getModelProvider(model.value, model.label);
@@ -332,6 +338,8 @@ function ProviderDetail({
   const [savedKeys, setKeys] = useProviderKeys();
   const [settings, setSettings] = useProviderSettings();
   const { isModelProviderConfigured, serverProviders } = useModelAvailability();
+  const { data: catalogs, refetchProviderModels } = useProviderModelCatalogs();
+  const [isFetchingModels, setIsFetchingModels] = useState(false);
 
   const info = PROVIDERS[provider];
   const keyId = keyField?.id as ProviderKeyId | undefined;
@@ -342,6 +350,7 @@ function ProviderDetail({
   const enabled = isProviderEnabled(prefs);
   const status = statusFor(configured, hasLocalKey, requiresGateway);
   const defaultUrl = PROVIDER_DEFAULT_API_URLS[provider];
+  const fetchedCount = catalogs[provider]?.length ?? 0;
 
   const setEnabled = (next: boolean) => {
     setSettings({ ...settings, [provider]: { ...prefs, enabled: next } });
@@ -402,6 +411,38 @@ function ProviderDetail({
                 Must include http(s):// — leave blank to use the default endpoint.
               </p>
               <BaseUrlInput value={prefs?.baseUrl || ''} placeholder={defaultUrl} onSave={setBaseUrl} />
+            </div>
+            <div className="flex items-center justify-between gap-3 rounded-lg border border-border/50 px-3 py-2.5">
+              <div className="min-w-0">
+                <div className="text-sm font-medium">Provider models</div>
+                <p className="text-[11px] text-muted-foreground/70">
+                  Fetch the current model list from {info.name} and store it on the server for your account.
+                </p>
+                {fetchedCount > 0 && (
+                  <p className="mt-1 text-[11px] text-muted-foreground/70">{fetchedCount} fetched models stored.</p>
+                )}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={!configured || isFetchingModels}
+                onClick={async () => {
+                  setIsFetchingModels(true);
+                  const result = await refetchProviderModels(provider);
+                  setIsFetchingModels(false);
+                  if (result.success) {
+                    sileo.success({
+                      title: `${info.name} models updated`,
+                      description: `${result.models?.length ?? 0} models fetched`,
+                    });
+                    return;
+                  }
+                  sileo.error({ title: `Failed to fetch ${info.name} models`, description: result.error });
+                }}
+              >
+                {isFetchingModels ? 'Fetching…' : 'Fetch models'}
+              </Button>
             </div>
           </div>
         )}
@@ -517,12 +558,13 @@ function ProviderRail({
 
 /** Two-pane provider settings: rail of providers + overview/detail pane. */
 export function ProvidersSection() {
+  const availableModels = useAvailableModels();
   const { isModelProviderConfigured } = useModelAvailability();
   const [settings] = useProviderSettings();
   const [selected, setSelected] = useState<ModelProvider | null>(null);
   const [search, setSearch] = useState('');
 
-  const modelsByProvider = useMemo(() => groupModelsByProvider(), []);
+  const modelsByProvider = useMemo(() => groupModelsByProvider(availableModels), [availableModels]);
 
   const keyedProviders = useMemo(
     () =>

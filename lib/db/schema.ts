@@ -16,6 +16,7 @@ import {
 import { generateId } from 'ai';
 import { InferSelectModel } from 'drizzle-orm';
 import { v7 as uuidv7 } from 'uuid';
+import type { ProviderModelCatalogs, ProviderSettingsMap } from '@/lib/local-settings';
 
 export const user = pgTable('user', {
   id: text('id').primaryKey(),
@@ -367,6 +368,9 @@ export const userPreferences = pgTable('user_preferences', {
       };
       'scira-preferred-models'?: string[];
       'scira-visible-modes'?: string[];
+      'scira-task-model'?: string;
+      'scira-provider-settings'?: ProviderSettingsMap;
+      'scira-provider-model-catalogs'?: ProviderModelCatalogs;
     }>()
     .notNull()
     .default({}),

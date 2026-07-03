@@ -4,11 +4,10 @@
 import React, { useMemo, useCallback, useState, useRef, useEffect } from 'react';
 import { cn } from '@/lib/utils';
 import {
-  models,
+  type Model,
   requiresAuthentication,
   requiresProSubscription,
   requiresMaxSubscription,
-  getFilteredModels,
   PROVIDERS,
   getModelProvider,
   type ModelProvider,
@@ -17,7 +16,7 @@ import { LockIcon, Eye, Brain, FilePdf } from '@phosphor-icons/react';
 import { Zap, Wand2, Search, ChevronDown, Check, Cpu } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { sileo } from 'sileo';
-import { useModelAvailability } from '@/hooks/use-provider-keys';
+import { useAvailableModels, useModelAvailability } from '@/hooks/use-provider-keys';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { Button } from '@/components/ui/button';
@@ -266,24 +265,18 @@ interface ModelSelectorDialogProps {
 }
 
 function sortModelsForList(
-  modelsToShow: Array<(typeof models)[0]>,
+  modelsToShow: Model[],
   options: { user?: unknown; isProUser: boolean; isMaxUser: boolean },
 ) {
   if (modelsToShow.length === 0) return modelsToShow;
 
   const shouldSortFreeFirst = !options.user || !options.isProUser || !options.isMaxUser;
 
-  const newModels: Array<(typeof models)[0]> = [];
-  const freeModels: Array<(typeof models)[0]> = [];
-  const lockedModels: Array<(typeof models)[0]> = [];
-  const regularModels: Array<(typeof models)[0]> = [];
+  const freeModels: Model[] = [];
+  const lockedModels: Model[] = [];
+  const regularModels: Model[] = [];
 
   for (const model of modelsToShow) {
-    if (model.isNew) {
-      newModels.push(model);
-      continue;
-    }
-
     if (shouldSortFreeFirst) {
       const needsAuth = requiresAuthentication(model.value) && !options.user;
       const needsPro = requiresProSubscription(model.value) && !options.isProUser && !options.isMaxUser;
@@ -297,8 +290,8 @@ function sortModelsForList(
     regularModels.push(model);
   }
 
-  if (shouldSortFreeFirst) return [...newModels, ...freeModels, ...lockedModels];
-  return [...newModels, ...regularModels];
+  if (shouldSortFreeFirst) return [...freeModels, ...lockedModels];
+  return regularModels;
 }
 
 export function ModelSelectorDialog({
@@ -321,6 +314,7 @@ export function ModelSelectorDialog({
   const modelListRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
   const router = useRouter();
+  const mergedModels = useAvailableModels();
   // Providers are usable when a key is saved in Settings or configured on the server,
   // the provider is enabled, and the model itself is enabled in Settings.
   const { isModelProviderConfigured, isModelEnabled } = useModelAvailability();
@@ -353,9 +347,8 @@ export function ModelSelectorDialog({
 
   // Get filtered models — only models from active providers appear.
   const availableModels = useMemo(() => {
-    const filtered = getFilteredModels();
-    return filtered.filter((model) => !excludeModels.includes(model.value) && isModelEnabled(model));
-  }, [excludeModels, isModelEnabled]);
+    return mergedModels.filter((model) => !excludeModels.includes(model.value) && isModelEnabled(model));
+  }, [excludeModels, isModelEnabled, mergedModels]);
 
   // Get current model
   const currentModel = useMemo(
@@ -382,15 +375,6 @@ export function ModelSelectorDialog({
     }
     return counts;
   }, [availableModels]);
-
-  // Providers manually flagged via PROVIDERS[x].hasNew
-  const providersWithNewModels = useMemo(() => {
-    const set = new Set<string>();
-    for (const [key, info] of Object.entries(PROVIDERS)) {
-      if (info.hasNew) set.add(key);
-    }
-    return set;
-  }, []);
 
   // Filter models by provider
   const filteredByProvider = useMemo(() => {
@@ -440,9 +424,6 @@ export function ModelSelectorDialog({
       .filter((item) => item.score > 0)
       .sort((a, b) => {
         if (b.score !== a.score) return b.score - a.score;
-        const aIsNew = a.model.isNew ? 1 : 0;
-        const bIsNew = b.model.isNew ? 1 : 0;
-        if (bIsNew !== aIsNew) return bIsNew - aIsNew;
         return a.model.label.localeCompare(b.model.label);
       })
       .map((item) => item.model);
@@ -558,7 +539,7 @@ export function ModelSelectorDialog({
   );
 
   // Model card renderer
-  const renderModelCard = (model: (typeof models)[0], index: number) => {
+  const renderModelCard = (model: Model, index: number) => {
     const requiresAuth = requiresAuthentication(model.value) && !user;
     const requiresPro = requiresProSubscription(model.value) && !isProUser && !isMaxUser;
     const requiresMax = requiresMaxSubscription(model.value) && !isMaxUser;
@@ -651,11 +632,6 @@ export function ModelSelectorDialog({
             {isAutoRouter && (
               <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-primary/10 text-primary leading-none">
                 AUTO
-              </span>
-            )}
-            {model.isNew && (
-              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 leading-none">
-                NEW
               </span>
             )}
           </div>
@@ -762,8 +738,6 @@ export function ModelSelectorDialog({
               const isAll = provider === 'all';
               const isActive = selectedProvider === provider;
               const count = providerModelCounts[provider] || 0;
-              const hasNew = !isAll && providersWithNewModels.has(provider);
-
               return (
                 <Tooltip key={provider}>
                   <TooltipTrigger asChild>
@@ -788,8 +762,7 @@ export function ModelSelectorDialog({
                     </button>
                   </TooltipTrigger>
                   <TooltipContent side={isMobile ? 'bottom' : 'left'} className="text-xs">
-                    {isAll ? 'All Models' : PROVIDERS[provider as ModelProvider]?.name}
-                    {hasNew ? ' (New Model!)' : ''} ({count})
+                    {isAll ? 'All Models' : PROVIDERS[provider as ModelProvider]?.name} ({count})
                   </TooltipContent>
                 </Tooltip>
               );

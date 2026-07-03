@@ -5,6 +5,7 @@ import { getUserMcpServerById, updateUserMcpServer } from '@/lib/db/queries';
 import { resolveMcpAuthHeaders } from '@/lib/mcp/auth-headers';
 import { validateMcpServerUrl } from '@/lib/mcp/server-config';
 import { z } from 'zod';
+import { AUTH_DISABLED } from '@/ai/models';
 
 const testMcpServerSchema = z.object({
   serverId: z.string().optional(),
@@ -20,9 +21,11 @@ const testMcpServerSchema = z.object({
   'Provide serverId or transportType/url',
 );
 
-function assertProUser(user: Awaited<ReturnType<typeof getCurrentUser>>) {
+function assertFeatureUser(user: Awaited<ReturnType<typeof getCurrentUser>>) {
   if (!user) throw new ChatSDKError('unauthorized:auth', 'Authentication required');
-  if (!user.isProUser) throw new ChatSDKError('upgrade_required:auth', 'Pro subscription required');
+  if (!AUTH_DISABLED && !user.isProUser) {
+    throw new ChatSDKError('upgrade_required:auth', 'Pro subscription required');
+  }
   return user;
 }
 
@@ -53,7 +56,7 @@ export async function POST(request: Request) {
   let errorContext: { transportType?: 'http' | 'sse'; url?: string } | undefined;
 
   try {
-    const user = assertProUser(await getCurrentUser());
+    const user = assertFeatureUser(await getCurrentUser());
     userIdForUpdate = user.id;
     const input = testMcpServerSchema.parse(await request.json());
 

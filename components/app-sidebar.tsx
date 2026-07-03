@@ -3,7 +3,7 @@
 import React, { memo, useMemo, Suspense } from 'react';
 import Link from 'next/link';
 import { SidebarSettingsNav } from '@/components/settings/settings-nav';
-import { usePathname, useRouter, useSearchParams } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   PlusIcon,
   GearIcon,
@@ -18,7 +18,7 @@ import {
   BugIcon,
   UsersIcon,
 } from '@phosphor-icons/react';
-import { BinocularsIcon, SearchList02Icon, FolderLibraryIcon, Mail02Icon } from '@hugeicons/core-free-icons';
+import { BinocularsIcon, SearchList02Icon, FolderLibraryIcon } from '@hugeicons/core-free-icons';
 import { HugeiconsIcon } from '@/components/ui/hugeicons';
 import {
   RocketIcon as VercelIcon,
@@ -165,18 +165,6 @@ function UserDropdownContent({
         <div className="flex flex-col gap-0.5">
           <p className={cn('text-sm font-semibold leading-none', blurPersonalInfo && 'blur-sm')}>
             {user.name || 'User'}
-          </p>
-          <p className="text-xs text-muted-foreground">
-            {isProUser ? (
-              <span>
-                Scira{' '}
-                <span className="font-pixel text-[10px] uppercase tracking-wider">
-                  {user.isMaxUser ? 'Max' : 'Pro'}
-                </span>
-              </span>
-            ) : (
-              'Scira Free'
-            )}
           </p>
         </div>
       </DropdownMenuLabel>
@@ -420,7 +408,6 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
   }, [isMobile, setOpenMobile]);
 
   const pathname = usePathname();
-  const searchParams = useSearchParams();
   const queryClient = useQueryClient();
   const [renameTarget, setRenameTarget] = React.useState<{ id: string; title?: string | null } | null>(null);
   const [renameValue, setRenameValue] = React.useState('');
@@ -855,28 +842,6 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
             </SidebarMenuItem>
           )} */}
 
-          {/* InMail */}
-          {user && (
-            <SidebarMenuItem>
-              <SidebarMenuButton
-                asChild
-                tooltip="InMail - AI Email Research Agent"
-                className="hover:bg-primary/10 transition-all duration-200"
-              >
-                <a
-                  href="https://inmail.scira.ai/"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  onClick={closeMobileSidebar}
-                  className="flex items-center gap-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:w-full"
-                >
-                  <HugeiconsIcon icon={Mail02Icon} size={18} />
-                  <span className="group-data-[collapsible=icon]:hidden">InMail</span>
-                </a>
-              </SidebarMenuButton>
-            </SidebarMenuItem>
-          )}
-
           {/* Guest Info Links when signed out */}
           {!user &&
             signedOutLinks.map((link) => {
@@ -1166,28 +1131,6 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
 
       <SidebarFooter className="p-0 gap-0 pb-3">
         <SidebarMenu className="gap-0">
-          <SidebarMenuItem className="-mt-1 px-2 group-data-[collapsible=icon]:px-0">
-            <SidebarMenuButton
-              asChild
-              tooltip="Settings"
-              className={cn(
-                'hover:bg-primary/10 transition-all duration-200',
-                pathname === '/settings' && !searchParams.get('tab')
-                  ? 'bg-primary/15 text-foreground font-medium'
-                  : '',
-              )}
-            >
-              <Link
-                prefetch
-                href="/settings"
-                onClick={closeMobileSidebar}
-                className="flex items-center gap-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:w-full"
-              >
-                <GearIcon size={18} weight="regular" />
-                <span className="group-data-[collapsible=icon]:hidden">Settings</span>
-              </Link>
-            </SidebarMenuButton>
-          </SidebarMenuItem>
           {user && (
             <SidebarMenuItem>
               {/* Expanded state - full user card as dropdown trigger */}
@@ -1196,37 +1139,20 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
                   <DropdownMenuTrigger asChild>
                     <button className="flex w-full items-center justify-between gap-2 px-3 py-4 text-left outline-hidden ring-0 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-0 active:bg-primary/20 active:text-sidebar-accent-foreground">
                       <div className="flex items-center gap-3 flex-1 min-w-0">
-                        <div className="relative shrink-0">
-                          <div className={cn('rounded-full', isProUser && 'p-[1.5px] bg-primary')}>
-                            <Avatar
-                              className={cn(
-                                'h-8 w-8 overflow-hidden rounded-full mask-[radial-gradient(white,black)] [-webkit-mask-image:-webkit-radial-gradient(white,black)]',
-                                isProUser && 'ring-[1.5px] ring-sidebar',
-                              )}
-                            >
-                              <AvatarImage src={user.image || ''} className={cn(blurPersonalInfo && 'blur-sm')} />
-                              <AvatarFallback
-                                className={cn(
-                                  'bg-primary text-primary-foreground font-semibold',
-                                  blurPersonalInfo && 'blur-sm',
-                                )}
-                              >
-                                {user.name
-                                  ? user.name
-                                      .split(' ')
-                                      .map((n: string) => n[0])
-                                      .join('')
-                                      .toUpperCase()
-                                  : 'U'}
-                              </AvatarFallback>
-                            </Avatar>
-                          </div>
-                          {isProUser && (
-                            <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 flex items-center justify-center h-3.5 px-1 pb-0.5 rounded-full text-[10px] font-baumans leading-none bg-primary text-primary-foreground shadow-xs">
-                              {user?.isMaxUser ? 'max' : 'pro'}
-                            </span>
-                          )}
-                        </div>
+                        <Avatar className="h-8 w-8 overflow-hidden rounded-full mask-[radial-gradient(white,black)] [-webkit-mask-image:-webkit-radial-gradient(white,black)] shrink-0">
+                          <AvatarImage src={user.image || ''} className={cn(blurPersonalInfo && 'blur-sm')} />
+                          <AvatarFallback
+                            className={cn('bg-primary text-primary-foreground font-semibold', blurPersonalInfo && 'blur-sm')}
+                          >
+                            {user.name
+                              ? user.name
+                                  .split(' ')
+                                  .map((n: string) => n[0])
+                                  .join('')
+                                  .toUpperCase()
+                              : 'U'}
+                          </AvatarFallback>
+                        </Avatar>
                         <div className="flex flex-col gap-0.25 leading-none flex-1 min-w-0 items-start">
                           <span
                             className={cn(
@@ -1235,18 +1161,6 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
                             )}
                           >
                             {user.name || 'User'}
-                          </span>
-                          <span className="text-xs text-sidebar-foreground/70 truncate text-left w-full">
-                            {isProUser ? (
-                              <span>
-                                Scira{' '}
-                                <span className="font-pixel text-[10px] uppercase tracking-wider">
-                                  {user?.isMaxUser ? 'Max' : 'Pro'}
-                                </span>
-                              </span>
-                            ) : (
-                              'Scira Free'
-                            )}
                           </span>
                         </div>
                       </div>
@@ -1277,37 +1191,20 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
                     <Button variant="ghost" size="icon" className="h-10 w-10 p-0 overflow-visible">
-                      <div className="relative">
-                        <div className={cn('rounded-full', isProUser && 'p-[1.5px] bg-primary')}>
-                          <Avatar
-                            className={cn(
-                              'h-6 w-6 overflow-hidden rounded-full mask-[radial-gradient(white,black)] [-webkit-mask-image:-webkit-radial-gradient(white,black)]',
-                              isProUser && 'ring-[1.5px] ring-sidebar',
-                            )}
-                          >
-                            <AvatarImage src={user.image || ''} className={cn(blurPersonalInfo && 'blur-sm')} />
-                            <AvatarFallback
-                              className={cn(
-                                'bg-primary text-primary-foreground font-semibold text-xs',
-                                blurPersonalInfo && 'blur-sm',
-                              )}
-                            >
-                              {user.name
-                                ? user.name
-                                    .split(' ')
-                                    .map((n: string) => n[0])
-                                    .join('')
-                                    .toUpperCase()
-                                : 'U'}
-                            </AvatarFallback>
-                          </Avatar>
-                        </div>
-                        {isProUser && (
-                          <span className="absolute -bottom-1.5 left-1/2 -translate-x-1/2 flex items-center justify-center h-3 px-1 pb-0.5 rounded-full text-[9px] font-baumans leading-none bg-primary text-primary-foreground shadow-xs">
-                            {user?.isMaxUser ? 'max' : 'pro'}
-                          </span>
-                        )}
-                      </div>
+                      <Avatar className="h-6 w-6 overflow-hidden rounded-full mask-[radial-gradient(white,black)] [-webkit-mask-image:-webkit-radial-gradient(white,black)]">
+                        <AvatarImage src={user.image || ''} className={cn(blurPersonalInfo && 'blur-sm')} />
+                        <AvatarFallback
+                          className={cn('bg-primary text-primary-foreground font-semibold text-xs', blurPersonalInfo && 'blur-sm')}
+                        >
+                          {user.name
+                            ? user.name
+                                .split(' ')
+                                .map((n: string) => n[0])
+                                .join('')
+                                .toUpperCase()
+                            : 'U'}
+                        </AvatarFallback>
+                      </Avatar>
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent side="right" align="end" className="w-60">

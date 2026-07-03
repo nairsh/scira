@@ -158,7 +158,7 @@ export function getSearchGroups(searchProvider: SearchProvider = 'exa') {
       name: 'Memory',
       description: 'Your personal memory companion',
       icon: Database02Icon,
-      show: true,
+      show: false,
       requireAuth: true,
     },
     {

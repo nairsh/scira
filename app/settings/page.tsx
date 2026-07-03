@@ -20,7 +20,7 @@ import {
   SearchPreferencesSection,
   UiPreferencesSection,
 } from '@/components/settings/local-sections';
-import { ConnectorsSection, MemoriesSection, UploadsSection } from '@/components/settings-dialog';
+import { ConnectorsSection, UploadsSection } from '@/components/settings-dialog';
 
 function SettingsContent() {
   // TODO(auth): user is null while authentication is disabled; account-backed
@@ -99,7 +99,6 @@ function SettingsContent() {
         {activeSection.value === 'ui' && <UiPreferencesSection />}
         {activeSection.value === 'advanced' && <AdvancedSection />}
         {activeSection.value === 'connectors' && <ConnectorsSection user={user} />}
-        {activeSection.value === 'memories' && <MemoriesSection />}
         {activeSection.value === 'uploads' && <UploadsSection />}
       </main>
     </div>

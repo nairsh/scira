@@ -7,7 +7,7 @@ import { UIMessage, generateText, Output } from 'ai';
 import type { ModelMessage } from 'ai';
 import { z } from 'zod';
 import { getUser } from '@/lib/auth-utils';
-import { hasVisionSupport, scira } from '@/ai/providers';
+import { hasVisionSupport, resolveLanguageModel, scira, type ModelProvider } from '@/ai/providers';
 import {
   getChatsByUserId,
   getRecentChatsByUserId,
@@ -78,6 +78,7 @@ import {
 import { jsonrepair } from 'jsonrepair';
 import { headers } from 'next/headers';
 import { v7 as uuidv7 } from 'uuid';
+import type { ProviderModelCatalogs, ProviderSettingsMap } from '@/lib/local-settings';
 import { saveChat, saveMessages } from '@/lib/db/queries';
 import { all, allSettled } from 'better-all';
 import { getBetterAllOptions } from '@/lib/better-all';
@@ -85,6 +86,7 @@ import { getGroupConfig as getSearchGroupConfig } from '@/lib/search/group-confi
 import { GoogleGenerativeAIProviderOptions, GoogleLanguageModelOptions } from '@ai-sdk/google';
 import { GatewayProviderOptions } from '@ai-sdk/gateway';
 import { OpenAIResponsesProviderOptions } from '@ai-sdk/openai';
+import { AUTH_DISABLED } from '@/ai/models';
 
 // Server action to get the current user with Pro status - UNIFIED VERSION
 export async function getCurrentUser() {
@@ -120,6 +122,87 @@ export async function saveProviderKeysAction(
   const { saveUserProviderKeys } = await import('@/lib/server-provider-keys');
   await saveUserProviderKeys(auth.userId, keys);
   return { success: true };
+}
+
+export async function getProviderSettingsAction(): Promise<ProviderSettingsMap> {
+  'use server';
+
+  const auth = await getLightweightUserAuth();
+  if (!auth?.userId) return {};
+  const preferences = await getCachedUserPreferencesByUserId(auth.userId);
+  return (preferences?.preferences?.['scira-provider-settings'] as ProviderSettingsMap | undefined) ?? {};
+}
+
+export async function saveProviderSettingsAction(
+  settings: ProviderSettingsMap,
+): Promise<{ success: boolean; error?: string }> {
+  'use server';
+
+  const auth = await getLightweightUserAuth();
+  if (!auth?.userId) return { success: false, error: 'Not signed in' };
+
+  await upsertUserPreferences({
+    userId: auth.userId,
+    preferences: {
+      'scira-provider-settings': settings,
+    },
+  });
+  clearUserPreferencesCache(auth.userId);
+  return { success: true };
+}
+
+export async function getProviderModelCatalogsAction(): Promise<ProviderModelCatalogs> {
+  'use server';
+
+  const auth = await getLightweightUserAuth();
+  if (!auth?.userId) return {};
+  const preferences = await getCachedUserPreferencesByUserId(auth.userId);
+  return (preferences?.preferences?.['scira-provider-model-catalogs'] as ProviderModelCatalogs | undefined) ?? {};
+}
+
+export async function fetchProviderModelsAction(
+  provider: ModelProvider,
+): Promise<{ success: boolean; models?: NonNullable<ProviderModelCatalogs[ModelProvider]>; error?: string }> {
+  'use server';
+
+  const auth = await getLightweightUserAuth();
+  if (!auth?.userId) return { success: false, error: 'Not signed in' };
+
+  const [{ getUserProviderKeys }, preferences] = await Promise.all([
+    import('@/lib/server-provider-keys'),
+    getCachedUserPreferencesByUserId(auth.userId),
+  ]);
+  const keys = await getUserProviderKeys(auth.userId);
+  const apiKey = (keys as Record<string, string | undefined>)[provider];
+
+  if (!apiKey) {
+    return { success: false, error: `No API key saved for ${provider}` };
+  }
+
+  const settings = (preferences?.preferences?.['scira-provider-settings'] as ProviderSettingsMap | undefined) ?? {};
+  const baseUrl = settings[provider]?.baseUrl;
+
+  try {
+    const { fetchProviderModelsFromApi } = await import('@/lib/provider-models-server');
+    const models = await fetchProviderModelsFromApi({ provider, apiKey, baseUrl });
+    const nextCatalogs: ProviderModelCatalogs = {
+      ...(((preferences?.preferences?.['scira-provider-model-catalogs'] as ProviderModelCatalogs | undefined) ?? {})),
+      [provider]: models,
+    };
+
+    await upsertUserPreferences({
+      userId: auth.userId,
+      preferences: {
+        'scira-provider-model-catalogs': nextCatalogs,
+      },
+    });
+    clearUserPreferencesCache(auth.userId);
+
+    return { success: true, models };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : 'Failed to fetch models';
+    return { success: false, error: message };
+  }
 }
 
 // Fetch chat meta with user details (server action for client use via React Query)
@@ -272,8 +355,11 @@ export async function generateTitleFromUserMessage({ message }: { message: UIMes
   const firstTextPart = message.parts.find((part) => part.type === 'text');
   const prompt = JSON.stringify(firstTextPart && firstTextPart.type === 'text' ? firstTextPart.text : '');
   console.log('Prompt: ', prompt);
+  const user = await getUser();
+  const preferences = user ? await getCachedUserPreferencesByUserId(user.id) : null;
+  const taskModel = (preferences?.preferences?.['scira-task-model'] as string | undefined) || 'scira-name';
   const { text: title } = await generateText({
-    model: scira.languageModel('scira-name'),
+    model: resolveLanguageModel(taskModel),
     system: `You are an expert title generator. You are given a message and you need to generate a short title based on it.
 
     - you will generate a short 3-4 words title based on the first message a user begins a conversation with
@@ -335,7 +421,7 @@ export async function enhancePrompt(raw: string) {
   try {
     const auth = await getLightweightUserAuth();
 
-    if (!auth?.isProUser) {
+    if (!AUTH_DISABLED && !auth?.isProUser) {
       return { success: false, error: 'Pro subscription required' };
     }
 
@@ -1651,6 +1737,11 @@ export async function saveUserPreferences(
         model: string;
       }>;
     };
+    'scira-preferred-models'?: string[];
+    'scira-visible-modes'?: string[];
+    'scira-task-model'?: string;
+    'scira-provider-settings'?: ProviderSettingsMap;
+    'scira-provider-model-catalogs'?: ProviderModelCatalogs;
   }>,
 ) {
   'use server';
@@ -1690,7 +1781,7 @@ export async function routeWithAutoRouter({
       return { success: false, error: 'User not found' };
     }
 
-    if (!user.isProUser) {
+    if (!AUTH_DISABLED && !user.isProUser) {
       return { success: false, error: 'pro_required' };
     }
 
@@ -1829,6 +1920,17 @@ export async function getDodoSubscriptionProStatus() {
   const userData = await getComprehensiveUserData();
 
   if (!userData) return { isProUser: false, hasSubscriptions: false };
+  if (AUTH_DISABLED) {
+    return {
+      isProUser: true,
+      hasSubscriptions: true,
+      expiresAt: null,
+      source: 'none' as const,
+      daysUntilExpiration: undefined,
+      isExpired: false,
+      isExpiringSoon: false,
+    };
+  }
 
   const isDodoProUser = userData.proSource === 'dodo' && userData.isProUser;
 
@@ -1962,25 +2064,8 @@ export async function createScheduledLookout({
       throw new Error('Authentication required');
     }
 
-    // Check if user is Pro
-    if (!user.isProUser) {
+    if (!AUTH_DISABLED && !user.isProUser) {
       throw new Error('Pro subscription required for scheduled searches');
-    }
-
-    // Check lookout limits
-    const existingLookouts = await getLookoutsByUserId({ userId: user.id });
-    if (existingLookouts.length >= 10) {
-      throw new Error('You have reached the maximum limit of 10 lookouts');
-    }
-
-    // Check daily lookout limit specifically
-    if (frequency === 'daily') {
-      const activeDailyLookouts = existingLookouts.filter(
-        (lookout) => lookout.frequency === 'daily' && lookout.status === 'active',
-      );
-      if (activeDailyLookouts.length >= 5) {
-        throw new Error('You have reached the maximum limit of 5 active daily lookouts');
-      }
     }
 
     let cronSchedule = '';

@@ -12,7 +12,6 @@ import {
   PaintBrush01Icon,
   Settings02Icon,
   ConnectIcon,
-  Brain02Icon,
   Attachment01Icon,
 } from '@hugeicons/core-free-icons';
 import { cn } from '@/lib/utils';
@@ -35,7 +34,6 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
 /** Sections that require a signed-in account. */
 export const ACCOUNT_SETTINGS_SECTIONS: SettingsSection[] = [
   { value: 'connectors', label: 'Connectors', icon: ConnectIcon, description: 'External services and data sources' },
-  { value: 'memories', label: 'Memories', icon: Brain02Icon, description: 'Stored memories and context' },
   { value: 'uploads', label: 'Uploads', icon: Attachment01Icon, description: 'Files uploaded in chats' },
 ];
 

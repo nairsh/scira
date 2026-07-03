@@ -28,6 +28,7 @@ import {
   getMaxOutputTokens,
   hasVisionSupport,
   getModelProvider,
+  resolveLanguageModel,
 } from '@/ai/providers';
 import { getUserProviderKeys } from '@/lib/server-provider-keys';
 import type { ProviderApiKeys } from '@/lib/local-settings';
@@ -142,6 +143,58 @@ interface CriticalChecksResult {
   extremeSearchUsage?: number;
   subscriptionData?: any;
   shouldBypassLimits?: boolean;
+}
+
+type ReasoningEffortPreference = 'auto' | 'off' | 'low' | 'medium' | 'high';
+
+function normalizeReasoningEffortPreference(value: unknown): ReasoningEffortPreference {
+  switch (value) {
+    case 'auto':
+    case 'off':
+    case 'low':
+    case 'medium':
+    case 'high':
+      return value;
+    default:
+      return 'auto';
+  }
+}
+
+function toOpenAIReasoningEffort(preference: Exclude<ReasoningEffortPreference, 'auto'>) {
+  switch (preference) {
+    case 'off':
+      return 'none' as const;
+    case 'low':
+      return 'minimal' as const;
+    case 'medium':
+      return 'medium' as const;
+    case 'high':
+      return 'high' as const;
+  }
+}
+
+function toQualitativeReasoningEffort(preference: Exclude<ReasoningEffortPreference, 'auto' | 'off'>) {
+  switch (preference) {
+    case 'low':
+      return 'low' as const;
+    case 'medium':
+      return 'medium' as const;
+    case 'high':
+      return 'high' as const;
+  }
+}
+
+function toBudget(preference: Exclude<ReasoningEffortPreference, 'auto'>, levels: { low: number; medium: number; high: number }) {
+  switch (preference) {
+    case 'off':
+      return 0;
+    case 'low':
+      return levels.low;
+    case 'medium':
+      return levels.medium;
+    case 'high':
+      return levels.high;
+  }
 }
 
 interface ChatInitializationParams {
@@ -422,6 +475,7 @@ function initializeChatAndChecks({
             .then(({ generateTitleFromUserMessage }) =>
               generateTitleFromUserMessage({
                 message: messages[messages.length - 1],
+                userId: lightweightUser.userId,
               }),
             )
             .catch(() => 'New Chat');
@@ -471,10 +525,12 @@ export async function POST(req: Request) {
     extremeSearchModel,
     selectedConnectors,
     isTemporaryChat,
+    reasoningEffort: rawReasoningEffort,
     isAutoRouted,
     autoRouterEnabled,
     autoRouterConfig,
   } = await req.json();
+  const reasoningEffort = normalizeReasoningEffortPreference(rawReasoningEffort);
   recordTiming('parse_request_body', opStart);
 
   if (!Array.isArray(requestMessages) || requestMessages.length === 0) {
@@ -1048,8 +1104,28 @@ export async function POST(req: Request) {
         });
       }
 
+      const reasoningOverrideEnabled = reasoningEffort !== 'auto';
+      const openAIReasoningEffort = reasoningOverrideEnabled ? toOpenAIReasoningEffort(reasoningEffort) : null;
+      const qualitativeReasoningEffort =
+        reasoningEffort !== 'auto' && reasoningEffort !== 'off' ? toQualitativeReasoningEffort(reasoningEffort) : null;
+      const xaiReasoningEffort =
+        reasoningEffort === 'auto' ? null : reasoningEffort === 'off' ? 'low' : qualitativeReasoningEffort;
+      const anthropicBudgetTokens = reasoningOverrideEnabled
+        ? toBudget(reasoningEffort, { low: 1024, medium: 4000, high: 8000 })
+        : null;
+      const googleThinkingBudget = reasoningOverrideEnabled
+        ? toBudget(reasoningEffort, { low: 128, medium: 400, high: 1024 })
+        : null;
+      const cohereThinkingBudget = reasoningOverrideEnabled
+        ? toBudget(reasoningEffort, { low: 256, medium: 1000, high: 2000 })
+        : null;
+      const supportsAdjustableXaiReasoning =
+        model === 'scira-grok4.1-fast-thinking' ||
+        model === 'scira-grok-4-fast-think' ||
+        model === 'scira-grok-4.20-experimental-beta-0304-thinking';
+
       const result = streamText({
-        model: shouldUseXaiMultiAgent ? xai.responses('grok-4.20-multi-agent') : sciraProvider.languageModel(model),
+        model: shouldUseXaiMultiAgent ? xai.responses('grok-4.20-multi-agent') : resolveLanguageModel(model, userProviderKeys),
         messages: processedMessages,
         ...getModelParameters(shouldUseXaiMultiAgent ? 'grok-4.20-multi-agent' : model),
         stopWhen: stepCountIs(shouldUseXaiMultiAgent ? 5 : group === 'mcp' ? 50 : 5),
@@ -1189,7 +1265,8 @@ export async function POST(req: Request) {
             model === 'scira-gpt-5.3-codex'
               ? {
                   reasoningEffort:
-                    model === 'scira-gpt5-nano' || model === 'scira-gpt5' || model === 'scira-gpt5-mini'
+                    openAIReasoningEffort ??
+                    (model === 'scira-gpt5-nano' || model === 'scira-gpt5' || model === 'scira-gpt5-mini'
                       ? 'minimal'
                       : model === 'scira-gpt-5.2-thinking-xhigh' || model === 'scira-gpt-5.4-thinking-xhigh'
                         ? 'xhigh'
@@ -1199,7 +1276,7 @@ export async function POST(req: Request) {
                             model === 'scira-gpt-5.4-mini' ||
                             model === 'scira-gpt-5.4-nano'
                           ? 'none'
-                          : 'medium',
+                          : 'medium'),
                   parallelToolCalls:
                     model === 'scira-gpt-5.2-thinking-xhigh' || model === 'scira-gpt-5.4-thinking-xhigh' ? true : false,
                   reasoningSummary: 'detailed',
@@ -1294,13 +1371,14 @@ export async function POST(req: Request) {
           } satisfies GroqProviderOptions,
           xai: shouldUseXaiMultiAgent
             ? {
-                reasoningEffort: 'high',
+                reasoningEffort: xaiReasoningEffort ?? 'high',
                 parallel_function_calling: true,
                 parallel_tool_calls: true,
                 parallelToolCalls: true,
                 paralelFunctionCalling: true,
               }
             : {
+                ...(supportsAdjustableXaiReasoning && xaiReasoningEffort ? { reasoningEffort: xaiReasoningEffort } : {}),
                 parallel_function_calling: false,
                 parallel_tool_calls: false,
                 parallelToolCalls: false,
@@ -1314,8 +1392,8 @@ export async function POST(req: Request) {
             ...(model === 'scira-cmd-a-think'
               ? {
                   thinking: {
-                    type: 'enabled',
-                    tokenBudget: 1000,
+                    type: cohereThinkingBudget === 0 ? 'disabled' : 'enabled',
+                    tokenBudget: cohereThinkingBudget && cohereThinkingBudget > 0 ? cohereThinkingBudget : 1000,
                   },
                 }
               : {}),
@@ -1336,20 +1414,20 @@ export async function POST(req: Request) {
           anthropic: {
             ...(model === 'scira-anthropic-think' || model === 'scira-anthropic-opus-think'
               ? {
-                  sendReasoning: true,
+                  sendReasoning: anthropicBudgetTokens !== 0,
                   thinking: {
-                    type: 'enabled',
-                    budgetTokens: 4000,
+                    type: anthropicBudgetTokens === 0 ? 'disabled' : 'enabled',
+                    budgetTokens: anthropicBudgetTokens && anthropicBudgetTokens > 0 ? anthropicBudgetTokens : 4000,
                   },
                 }
               : {}),
             ...(model === 'scira-anthropic-sonnet-4.6-think' || model === 'scira-anthropic-opus-4.6-think'
               ? {
-                  sendReasoning: true,
+                  sendReasoning: anthropicBudgetTokens !== 0,
                   thinking: {
-                    type: 'adaptive' as const,
+                    type: anthropicBudgetTokens === 0 ? ('disabled' as const) : ('adaptive' as const),
                   },
-                  effort: 'medium' as const,
+                  effort: qualitativeReasoningEffort ?? ('medium' as const),
                 }
               : {}),
             disableParallelToolUse: true,
@@ -1358,8 +1436,8 @@ export async function POST(req: Request) {
             ...(model === 'scira-google-think' || model === 'scira-google-pro-think'
               ? {
                   thinkingConfig: {
-                    thinkingBudget: 400,
-                    includeThoughts: true,
+                    thinkingBudget: googleThinkingBudget ?? 400,
+                    includeThoughts: (googleThinkingBudget ?? 400) > 0,
                   },
                 }
               : {}),
@@ -1368,8 +1446,9 @@ export async function POST(req: Request) {
             model === 'scira-gemini-3.1-flash-lite-think'
               ? {
                   thinkingConfig: {
-                    thinkingLevel: 'medium',
-                    includeThoughts: true,
+                    thinkingLevel:
+                      qualitativeReasoningEffort ?? 'medium',
+                    includeThoughts: openAIReasoningEffort !== 'none',
                   },
                 }
               : {}),
@@ -1381,8 +1460,9 @@ export async function POST(req: Request) {
             model === 'scira-gemini-3.1-flash-lite-think'
               ? {
                   thinkingConfig: {
-                    thinkingLevel: 'medium',
-                    includeThoughts: true,
+                    thinkingLevel:
+                      qualitativeReasoningEffort ?? 'medium',
+                    includeThoughts: openAIReasoningEffort !== 'none',
                   },
                 }
               : {}),
@@ -1392,8 +1472,8 @@ export async function POST(req: Request) {
             ...(model === 'scira-anthropic-think' || model === 'scira-anthropic-opus-think'
               ? {
                   reasoning: {
-                    exclude: false,
-                    max_tokens: 400,
+                    exclude: anthropicBudgetTokens === 0,
+                    max_tokens: anthropicBudgetTokens && anthropicBudgetTokens > 0 ? anthropicBudgetTokens : 400,
                   },
                 }
               : {}),
@@ -1413,7 +1493,7 @@ export async function POST(req: Request) {
           alibaba: {
             ...(model === 'scira-qwen-3-max-preview-thinking'
               ? {
-                  enable_thinking: true,
+                  enable_thinking: reasoningEffort === 'auto' ? true : reasoningEffort !== 'off',
                 }
               : {}),
             ...(model === 'scira-qwen-3.5-flash'
@@ -1430,7 +1510,7 @@ export async function POST(req: Request) {
               : {}),
             ...(model === 'scira-kimi-k2.5-thinking'
               ? {
-                  thinking: { type: 'enabled' },
+                  thinking: { type: reasoningEffort === 'auto' ? 'enabled' : reasoningEffort === 'off' ? 'disabled' : 'enabled' },
                 }
               : {}),
           },
@@ -1442,14 +1522,14 @@ export async function POST(req: Request) {
               : {}),
             ...(model === 'scira-kimi-k2.5-thinking'
               ? {
-                  thinking: { type: 'enabled' },
+                  thinking: { type: reasoningEffort === 'auto' ? 'enabled' : reasoningEffort === 'off' ? 'disabled' : 'enabled' },
                 }
               : {}),
           },
           novita: {
             ...(model === 'scira-deepseek-chat-think-exp'
               ? {
-                  enable_thinking: true,
+                  enable_thinking: reasoningEffort === 'auto' ? true : reasoningEffort !== 'off',
                 }
               : {}),
             ...(model === 'scira-qwen-3.5'
@@ -1461,14 +1541,14 @@ export async function POST(req: Request) {
           mistral: {
             ...(model === 'scira-mistral-small-think'
               ? {
-                  reasoning_effort: 'high',
+                  reasoning_effort: reasoningEffort === 'auto' ? 'high' : qualitativeReasoningEffort ?? 'low',
                 }
               : {}),
           },
           inception: {
             ...(model === 'scira-mercury-2'
               ? {
-                  reasoning_effort: 'high',
+                  reasoning_effort: reasoningEffort === 'auto' ? 'high' : qualitativeReasoningEffort ?? 'low',
                   reasoning_summary: true,
                   reasoning_summary_wait: true,
                 }

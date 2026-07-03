@@ -50,6 +50,8 @@ export interface LocalAppPreferences {
   customInstructionsEnabled: boolean;
   /** preference key: 'scira-blur-personal-info' */
   blurPersonalInfo: boolean;
+  /** preference key: 'scira-task-model' */
+  taskModel: string;
 }
 
 export const PROVIDER_KEYS_STORAGE_KEY = 'scira-provider-api-keys';
@@ -161,6 +163,18 @@ export interface ProviderPrefs {
 }
 
 export type ProviderSettingsMap = Partial<Record<ModelProvider, ProviderPrefs>>;
+
+export interface ProviderCatalogModel {
+  id: string;
+  label: string;
+  description?: string;
+  maxOutputTokens?: number;
+  vision?: boolean;
+  reasoning?: boolean;
+  experimental?: boolean;
+}
+
+export type ProviderModelCatalogs = Partial<Record<ModelProvider, ProviderCatalogModel[]>>;
 
 /**
  * Whether a provider is turned on. Providers are opt-in: a provider counts as

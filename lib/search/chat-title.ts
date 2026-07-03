@@ -5,17 +5,25 @@ import { GoogleGenerativeAIProviderOptions, GoogleLanguageModelOptions } from '@
 import { GatewayProviderOptions } from '@ai-sdk/gateway';
 import { OpenAIResponsesProviderOptions } from '@ai-sdk/openai';
 
-import { scira } from '@/ai/providers';
+import { resolveLanguageModel } from '@/ai/providers';
+import { getCachedUserPreferencesByUserId } from '@/lib/user-data-server';
 
-export async function generateTitleFromUserMessage({ message }: { message: UIMessage }) {
+async function getTaskModel(userId?: string): Promise<string> {
+  if (!userId) return 'scira-name';
+  const preferences = await getCachedUserPreferencesByUserId(userId);
+  return (preferences?.preferences?.['scira-task-model'] as string | undefined) || 'scira-name';
+}
+
+export async function generateTitleFromUserMessage({ message, userId }: { message: UIMessage; userId?: string }) {
   const startTime = Date.now();
   const firstTextPart = message.parts.find((part) => part.type === 'text');
   const prompt = JSON.stringify(firstTextPart && firstTextPart.type === 'text' ? firstTextPart.text : '');
+  const taskModel = await getTaskModel(userId);
 
   console.log('Prompt: ', prompt);
 
   const { text: title } = await generateText({
-    model: scira.languageModel('scira-name'),
+    model: resolveLanguageModel(taskModel),
     system: `You are an expert title generator. You are given a message and you need to generate a short title based on it.
 
     - you will generate a short 3-4 words title based on the first message a user begins a conversation with

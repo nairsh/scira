@@ -20,8 +20,8 @@ import {
 } from '@/components/ui/alert-dialog';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { useSyncedPreferences } from '@/hooks/use-synced-preferences';
-import { useModelAvailability } from '@/hooks/use-provider-keys';
-import { models, getModelProvider, getModelProviderInfo } from '@/ai/models';
+import { useAvailableModels, useModelAvailability } from '@/hooks/use-provider-keys';
+import { getModelProvider, getModelProviderInfo } from '@/ai/models';
 import { ProviderIcon } from '@/components/ui/model-selector';
 import { searchGroups, searchProviderInfo, type SearchProvider } from '@/lib/utils';
 import { ThemePreviews } from '@/components/settings/theme-previews';
@@ -64,19 +64,21 @@ export function ModelDefaultsSection() {
   const [defaultModel, setDefaultModel] = useLocalStorage('scira-selected-model', 'scira-default');
   const [extremeModel, setExtremeModel] = useSyncedPreferences<string>('scira-extreme-search-model', 'scira-ext-1');
   const [autoRouterEnabled, setAutoRouterEnabled] = useSyncedPreferences<boolean>('scira-auto-router-enabled', false);
+  const [taskModel, setTaskModel] = useSyncedPreferences<string>('scira-task-model', 'scira-name');
 
   const { isModelEnabled } = useModelAvailability();
+  const availableModels = useAvailableModels();
 
   const sortedModels = useMemo(
     () =>
-      models
+      availableModels
         .filter((model) => isModelEnabled(model))
         .sort((a, b) => {
           const providerA = getModelProviderInfo(a.value)?.name ?? '';
           const providerB = getModelProviderInfo(b.value)?.name ?? '';
           return providerA.localeCompare(providerB) || a.label.localeCompare(b.label);
         }),
-    [isModelEnabled],
+    [availableModels, isModelEnabled],
   );
 
   return (
@@ -122,6 +124,32 @@ export function ModelDefaultsSection() {
                 {model.label}
               </SelectItem>
             ))}
+          </SelectContent>
+        </Select>
+      </SettingRow>
+
+      <SettingRow
+        label="Task model"
+        description="Used for background tasks such as automatically naming new chats."
+      >
+        <Select value={taskModel} onValueChange={setTaskModel}>
+          <SelectTrigger className="w-56">
+            <SelectValue placeholder="Select model" />
+          </SelectTrigger>
+          <SelectContent className="max-h-80">
+            {sortedModels.map((model) => {
+              const provider = model.provider || getModelProvider(model.value, model.label);
+              const providerName = getModelProviderInfo(model.value)?.name ?? provider;
+              return (
+                <SelectItem key={model.value} value={model.value}>
+                  <span className="inline-flex items-center gap-2">
+                    <ProviderIcon provider={provider} size={14} className="text-foreground/70" />
+                    {model.label}
+                    <span className="text-[10px] text-muted-foreground">{providerName}</span>
+                  </span>
+                </SelectItem>
+              );
+            })}
           </SelectContent>
         </Select>
       </SettingRow>

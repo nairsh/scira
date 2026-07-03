@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { getCurrentUser } from '@/app/actions';
 import { type ComprehensiveUserData } from '@/lib/user-data';
-import { shouldBypassRateLimits } from '@/ai/models';
+import { AUTH_DISABLED, shouldBypassRateLimits } from '@/ai/models';
 
 export function useUserData() {
   const {
@@ -26,6 +26,11 @@ export function useUserData() {
     return shouldBypassRateLimits(selectedModel, userData);
   };
 
+  const hasLocalPaidAccess = AUTH_DISABLED && Boolean(userData);
+  const isProUser = hasLocalPaidAccess || Boolean(userData?.isProUser);
+  const isMaxUser = hasLocalPaidAccess || Boolean(userData?.isMaxUser);
+  const subscriptionStatus = hasLocalPaidAccess ? 'active' : userData?.subscriptionStatus || 'none';
+
   return {
     // Core user data
     user: userData,
@@ -35,9 +40,9 @@ export function useUserData() {
     isRefetching,
 
     // Quick access to commonly used properties
-    isProUser: Boolean(userData?.isProUser),
+    isProUser,
     proSource: userData?.proSource || 'none',
-    subscriptionStatus: userData?.subscriptionStatus || 'none',
+    subscriptionStatus,
 
     // Polar subscription details
     polarSubscription: userData?.polarSubscription,
@@ -54,14 +59,14 @@ export function useUserData() {
     subscriptionHistory: userData?.subscriptionHistory || [],
 
     // Rate limiting helpers
-    shouldCheckLimits: !isLoading && userData && !userData.isProUser,
+    shouldCheckLimits: !AUTH_DISABLED && !isLoading && userData && !userData.isProUser,
     shouldBypassLimitsForModel,
 
     // Subscription status checks
-    hasActiveSubscription: userData?.subscriptionStatus === 'active',
-    isSubscriptionCanceled: userData?.subscriptionStatus === 'canceled',
-    isSubscriptionExpired: userData?.subscriptionStatus === 'expired',
-    hasNoSubscription: userData?.subscriptionStatus === 'none',
+    hasActiveSubscription: subscriptionStatus === 'active',
+    isSubscriptionCanceled: subscriptionStatus === 'canceled',
+    isSubscriptionExpired: subscriptionStatus === 'expired',
+    hasNoSubscription: subscriptionStatus === 'none',
 
     // Legacy compatibility helpers
     subscriptionData: userData?.polarSubscription
@@ -74,7 +79,7 @@ export function useUserData() {
     // Map dodoSubscription to legacy dodoProStatus structure for settings dialog
     dodoProStatus: userData?.dodoSubscription
       ? {
-        isProUser: userData.proSource === 'dodo' && userData.isProUser,
+        isProUser: AUTH_DISABLED ? true : userData.proSource === 'dodo' && isProUser,
         hasSubscriptions: userData.dodoSubscription.hasSubscriptions,
         expiresAt: userData.dodoSubscription.expiresAt,
         mostRecentSubscription: userData.dodoSubscription.mostRecentSubscription,

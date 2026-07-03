@@ -3924,11 +3924,6 @@ export function SettingsDialog({
         ]
       : []),
     {
-      value: 'memories',
-      label: 'Memories',
-      icon: ({ className }: { className?: string }) => <HugeiconsIcon icon={Brain02Icon} className={className} />,
-    },
-    {
       value: 'uploads',
       label: 'Uploads',
       icon: ({ className }: { className?: string }) => <HugeiconsIcon icon={Attachment01Icon} className={className} />,
@@ -3963,8 +3958,6 @@ export function SettingsDialog({
       {currentTab === 'connectors' && <ConnectorsSection user={user} />}
 
       {currentTab === 'mcp' && <McpSection user={user} isProUser={isProUser} />}
-
-      {currentTab === 'memories' && <MemoriesSection />}
 
       {currentTab === 'uploads' && <UploadsSection />}
     </>

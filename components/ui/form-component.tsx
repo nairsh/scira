@@ -13,14 +13,15 @@ import { Button } from '../ui/button';
 import { Textarea } from '../ui/textarea';
 import {
   models,
+  type Model,
   requiresAuthentication,
   requiresProSubscription,
   requiresMaxSubscription,
   hasVisionSupport,
   hasPdfSupport,
+  hasReasoningSupport,
   getAcceptedFileTypes,
   shouldBypassRateLimits,
-  getFilteredModels,
   isModelRestrictedInRegion,
   supportsExtremeMode,
   supportsCanvasMode,
@@ -45,6 +46,7 @@ import {
   AlertCircle,
   FileText,
   Lock,
+  CircleHelp,
 } from 'lucide-react';
 import { MagicWandIcon } from '@/components/ui/magic-wand-icon';
 import { MagicEditIcon } from '@/components/ui/magic-edit-icon';
@@ -83,7 +85,7 @@ import { ChatMessage } from '@/lib/types';
 import { useLocation } from '@/hooks/use-location';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { useSyncedPreferences } from '@/hooks/use-synced-preferences';
-import { useModelAvailability } from '@/hooks/use-provider-keys';
+import { useAvailableModels, useModelAvailability } from '@/hooks/use-provider-keys';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { CONNECTOR_CONFIGS, CONNECTOR_ICONS, type ConnectorProvider } from '@/lib/connectors';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -443,6 +445,7 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
     // Providers are usable when a key is saved in Settings or configured on the server,
     // the provider is enabled, and the model itself is enabled in Settings.
     const { isModelProviderConfigured, isModelEnabled, isLoading: isAvailabilityLoading } = useModelAvailability();
+    const mergedModels = useAvailableModels();
 
     const notifyMissingKey = useCallback((providerName: string) => {
       sileo.error({
@@ -472,8 +475,11 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
 
     // Only models from active providers (enabled + configured key) appear in the picker.
     const availableModels = useMemo(
-      () => getFilteredModels(countryCode || undefined).filter((model) => isModelEnabled(model)),
-      [countryCode, isModelEnabled],
+      () =>
+        mergedModels.filter(
+          (model) => !isModelRestrictedInRegion(model.value, countryCode || undefined) && isModelEnabled(model),
+        ),
+      [countryCode, isModelEnabled, mergedModels],
     );
 
     // If the selected model's provider was disabled or lost its key, fall back
@@ -598,7 +604,6 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
           m.experimental ? 'experimental' : '',
           m.pro ? 'pro' : '',
           m.requiresAuth ? 'auth' : '',
-          m.isNew ? 'new' : '',
           m.fast ? 'fast' : '',
         ].join(' ');
         const normalized = normalizeText(aggregate);
@@ -775,21 +780,19 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
     const visibleModelsForList = useMemo(() => {
       let modelsToShow = filteredModels;
 
-      // Sort models: favorites first, then new models, then by auth/plan status
+      // Sort models: favorites first, then by auth/plan status
       // Locked models go last for users who can't access them (free, pro-without-max, or signed-out)
       const shouldSortLockedLast = !user || !isProUser || !isMaxUser;
       const preferredSet = new Set(preferredModels || []);
 
       if (modelsToShow.length > 0) {
         const favoriteModels: typeof modelsToShow = [];
-        const newModels: typeof modelsToShow = [];
         const freeModels: typeof modelsToShow = [];
         const lockedModels: typeof modelsToShow = [];
         const regularModels: typeof modelsToShow = [];
 
         for (const model of modelsToShow) {
           const isFavorite = preferredSet.has(model.value);
-          const isNew = model.isNew === true;
           const needsAuth = model.requiresAuth === true;
           const needsPro = requiresProSubscription(model.value) && !isProUser;
           const needsMax = requiresMaxSubscription(model.value) && !isMaxUser;
@@ -797,8 +800,6 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
 
           if (isFavorite) {
             favoriteModels.push(model);
-          } else if (isNew) {
-            newModels.push(model);
           } else if (shouldSortLockedLast) {
             if (isLocked) {
               lockedModels.push(model);
@@ -811,9 +812,9 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
         }
 
         if (shouldSortLockedLast) {
-          return [...favoriteModels, ...newModels, ...freeModels, ...lockedModels];
+          return [...favoriteModels, ...freeModels, ...lockedModels];
         }
-        return [...favoriteModels, ...newModels, ...regularModels];
+        return [...favoriteModels, ...regularModels];
       }
 
       return modelsToShow;
@@ -834,9 +835,6 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
         const aIsFavorite = preferredSet.has(a.model.value) ? 1 : 0;
         const bIsFavorite = preferredSet.has(b.model.value) ? 1 : 0;
         if (bIsFavorite !== aIsFavorite) return bIsFavorite - aIsFavorite;
-        const aIsNew = a.model.isNew ? 1 : 0;
-        const bIsNew = b.model.isNew ? 1 : 0;
-        if (bIsNew !== aIsNew) return bIsNew - aIsNew;
         const aLabel = normalizeText(a.model.label);
         const bLabel = normalizeText(b.model.label);
         const aExact = aLabel === normQuery ? 1 : 0;
@@ -1053,15 +1051,6 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
       }
       return counts;
     }, [availableModels, preferredModels]);
-
-    // Providers manually flagged via PROVIDERS[x].hasNew
-    const providersWithNewModels = useMemo(() => {
-      const set = new Set<string>();
-      for (const [key, info] of Object.entries(PROVIDERS)) {
-        if (info.hasNew) set.add(key);
-      }
-      return set;
-    }, []);
 
     // Flat list of models to display (after provider filter applied)
     const displayModels = useMemo(() => {
@@ -1322,12 +1311,6 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
                   AUTO
                 </span>
               )}
-              {model.isNew && (
-                <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 leading-none">
-                  NEW
-                </span>
-              )}
-
               {/* Favorite Star */}
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -1463,8 +1446,6 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
                 const isAll = provider === 'all';
                 const isActive = selectedProvider === provider;
                 const count = providerModelCounts[provider] || 0;
-                const hasNew = !isAll && providersWithNewModels.has(provider);
-
                 return (
                   <Tooltip key={provider}>
                     <TooltipTrigger asChild>
@@ -1496,8 +1477,8 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
                         ? preferredModels && preferredModels.length > 0
                           ? 'Favorites'
                           : 'All Models'
-                        : PROVIDERS[provider as ModelProvider].name}
-                      {hasNew ? ' (New Model!)' : ''} ({count})
+                        : PROVIDERS[provider as ModelProvider].name}{' '}
+                      ({count})
                     </TooltipContent>
                   </Tooltip>
                 );
@@ -1950,6 +1931,206 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
 
 ModelSwitcher.displayName = 'ModelSwitcher';
 
+interface ReasoningEffortControlProps {
+  selectedModel: string;
+  reasoningEffort: ReasoningEffortPreference;
+  setReasoningEffort: (value: ReasoningEffortPreference) => void;
+  inputRef?: React.RefObject<HTMLTextAreaElement>;
+  autoRoutedModel?: { model: string; route: string } | null;
+}
+
+const ReasoningEffortControl: React.FC<ReasoningEffortControlProps> = React.memo(
+  ({ selectedModel, reasoningEffort, setReasoningEffort, inputRef, autoRoutedModel }) => {
+    const [open, setOpen] = useState(false);
+    const sliderRef = useRef<HTMLDivElement>(null);
+    const isMobile = useIsMobile();
+    const haptics = useWebHaptics();
+    const targetModel = selectedModel === 'scira-auto' ? autoRoutedModel?.model ?? selectedModel : selectedModel;
+    const reasoningSupported = selectedModel === 'scira-auto' || hasReasoningSupport(targetModel);
+    const selectedOption =
+      REASONING_EFFORT_OPTIONS.find((option) => option.value === reasoningEffort) ?? REASONING_EFFORT_OPTIONS[2]!;
+    const triggerLabel = `Effort ${selectedOption.label}`;
+    const selectedIndex = REASONING_EFFORT_OPTIONS.findIndex((option) => option.value === selectedOption.value);
+
+    const handleOpenChange = useCallback(
+      (nextOpen: boolean) => {
+        setOpen(nextOpen);
+        if (nextOpen) {
+          haptics.trigger('light');
+          return;
+        }
+        requestAnimationFrame(() => {
+          inputRef?.current?.focus();
+        });
+      },
+      [haptics, inputRef],
+    );
+
+    const setOptionByIndex = useCallback(
+      (index: number) => {
+        if (!reasoningSupported) return;
+        const boundedIndex = Math.max(0, Math.min(REASONING_EFFORT_OPTIONS.length - 1, index));
+        const nextOption = REASONING_EFFORT_OPTIONS[boundedIndex];
+        if (!nextOption) return;
+        haptics.trigger('selection');
+        setReasoningEffort(nextOption.value);
+      },
+      [haptics, reasoningSupported, setReasoningEffort],
+    );
+
+    const handleSliderPointerDown = useCallback(
+      (event: React.PointerEvent<HTMLDivElement>) => {
+        if (!reasoningSupported || !sliderRef.current) return;
+
+        const updateFromClientX = (clientX: number) => {
+          const rect = sliderRef.current?.getBoundingClientRect();
+          if (!rect) return;
+          const ratio = Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
+          const index = Math.round(ratio * (REASONING_EFFORT_OPTIONS.length - 1));
+          setOptionByIndex(index);
+        };
+
+        updateFromClientX(event.clientX);
+
+        const handleMove = (moveEvent: PointerEvent) => updateFromClientX(moveEvent.clientX);
+        const handleUp = () => {
+          window.removeEventListener('pointermove', handleMove);
+          window.removeEventListener('pointerup', handleUp);
+        };
+
+        window.addEventListener('pointermove', handleMove);
+        window.addEventListener('pointerup', handleUp, { once: true });
+      },
+      [reasoningSupported, setOptionByIndex],
+    );
+
+    const content = (
+      <div className="w-[18rem] rounded-[1.3rem] border border-border/70 bg-popover/95 p-3.5 shadow-none backdrop-blur-xl">
+        <div className="flex items-center justify-between gap-3">
+          <div className="text-[0.95rem] font-medium tracking-tight">{triggerLabel}</div>
+          <button
+            type="button"
+            className="flex size-6 items-center justify-center rounded-full border border-border/70 text-muted-foreground"
+            aria-label="Reasoning effort help"
+          >
+            <CircleHelp className="size-3.5" />
+          </button>
+        </div>
+
+        <div className="mt-3 flex items-center justify-between text-sm text-muted-foreground">
+          <span>Faster</span>
+          <span>Smarter</span>
+        </div>
+
+        <div className="mt-2 rounded-2xl bg-black/35 px-3 py-2.5">
+          <div
+            ref={sliderRef}
+            className={cn('relative h-8 touch-none', !reasoningSupported && 'opacity-50')}
+            onPointerDown={handleSliderPointerDown}
+            role="slider"
+            aria-disabled={!reasoningSupported}
+            aria-valuemin={0}
+            aria-valuemax={REASONING_EFFORT_OPTIONS.length - 1}
+            aria-valuenow={selectedIndex}
+            aria-label="Reasoning effort"
+          >
+            <div className="absolute inset-x-2 top-1/2 h-px -translate-y-1/2 bg-white/12" />
+            <div
+              className="absolute top-1/2 h-8 w-7 -translate-y-1/2 rounded-[0.85rem] bg-stone-300 shadow-[0_1px_0_rgba(255,255,255,0.15)] transition-[left] duration-150"
+              style={{
+                left: `calc(${(selectedIndex / (REASONING_EFFORT_OPTIONS.length - 1)) * 100}% - 0.875rem)`,
+              }}
+            />
+            {REASONING_EFFORT_OPTIONS.map((option, index) => (
+              <button
+                key={option.value}
+                type="button"
+                disabled={!reasoningSupported}
+                onClick={() => setOptionByIndex(index)}
+                className="absolute top-1/2 h-8 w-7 -translate-x-1/2 -translate-y-1/2"
+                style={{ left: `${(index / (REASONING_EFFORT_OPTIONS.length - 1)) * 100}%` }}
+                aria-label={`Reasoning effort ${option.label}`}
+              >
+                <span
+                  className={cn(
+                    'mx-auto block size-1.5 rounded-full bg-white/30 transition-colors',
+                    option.value === reasoningEffort && 'bg-violet-400',
+                  )}
+                />
+              </button>
+            ))}
+          </div>
+        </div>
+        {!reasoningSupported && (
+          <div className="mt-2 text-[11px] text-muted-foreground">This model does not support adjustable reasoning.</div>
+        )}
+      </div>
+    );
+
+    if (isMobile) {
+      return (
+        <Drawer open={open} onOpenChange={handleOpenChange}>
+          <DrawerTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-8 rounded-full px-2.5 text-[13px] font-medium hover:bg-foreground/5!"
+            >
+              <span>{selectedOption.label}</span>
+            </Button>
+          </DrawerTrigger>
+          <DrawerContent className="border-border/70 bg-background/95">
+            <DrawerHeader className="pb-2">
+              <DrawerTitle>Reasoning Effort</DrawerTitle>
+            </DrawerHeader>
+            <div className="px-4 pb-6">{content}</div>
+          </DrawerContent>
+        </Drawer>
+      );
+    }
+
+    return (
+      <Popover open={open} onOpenChange={handleOpenChange}>
+        <Tooltip delayDuration={300}>
+          <TooltipTrigger asChild>
+            <PopoverTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-8 rounded-full px-2.5 text-[13px] font-medium hover:bg-foreground/5!"
+              >
+                <span>{selectedOption.label}</span>
+              </Button>
+            </PopoverTrigger>
+          </TooltipTrigger>
+          {!open && (
+            <TooltipContent side="bottom" sideOffset={6}>
+              <span className="font-medium text-[11px]">Adjust reasoning effort</span>
+            </TooltipContent>
+          )}
+        </Tooltip>
+        <PopoverContent
+          className="w-auto border-0 bg-transparent p-0 shadow-none"
+          align="end"
+          side="bottom"
+          sideOffset={8}
+          onOpenAutoFocus={(e) => e.preventDefault()}
+          onCloseAutoFocus={(e) => {
+            e.preventDefault();
+            inputRef?.current?.focus();
+          }}
+        >
+          {content}
+        </PopoverContent>
+      </Popover>
+    );
+  },
+);
+
+ReasoningEffortControl.displayName = 'ReasoningEffortControl';
+
 interface Attachment {
   name: string;
   contentType?: string;
@@ -2220,6 +2401,8 @@ interface FormComponentProps {
   sendMessage: UseChatHelpers<ChatMessage>['sendMessage'];
   selectedModel: string;
   setSelectedModel: (value: string) => void;
+  reasoningEffort: 'auto' | 'off' | 'low' | 'medium' | 'high';
+  setReasoningEffort: (value: 'auto' | 'off' | 'low' | 'medium' | 'high') => void;
   resetSuggestedQuestions: () => void;
   lastSubmittedQueryRef: React.RefObject<string>;
   selectedGroup: SearchGroupId;
@@ -2252,6 +2435,20 @@ interface GroupSelectorProps {
   usageData?: { messageCount: number; extremeSearchCount: number; error: string | null } | null;
   onShowUpgrade?: () => void;
 }
+
+type ReasoningEffortPreference = 'auto' | 'off' | 'low' | 'medium' | 'high';
+
+const REASONING_EFFORT_OPTIONS: Array<{
+  value: ReasoningEffortPreference;
+  label: string;
+  helper: string;
+}> = [
+  { value: 'auto', label: 'Auto', helper: 'Use the model default' },
+  { value: 'off', label: 'Off', helper: 'No extra thinking' },
+  { value: 'low', label: 'Low', helper: 'Faster replies' },
+  { value: 'medium', label: 'Medium', helper: 'Balanced' },
+  { value: 'high', label: 'High', helper: 'More analysis' },
+];
 
 interface ConnectorSelectorProps {
   selectedConnectors: ConnectorProvider[];
@@ -3408,6 +3605,8 @@ const FormComponent: React.FC<FormComponentProps> = ({
   stop,
   selectedModel,
   setSelectedModel,
+  reasoningEffort,
+  setReasoningEffort,
   resetSuggestedQuestions,
   lastSubmittedQueryRef,
   selectedGroup,
@@ -6345,6 +6544,14 @@ const FormComponent: React.FC<FormComponentProps> = ({
                     selectedGroup={selectedGroup}
                     autoRoutedModel={autoRoutedModel}
                     inputRef={inputRef}
+                  />
+
+                  <ReasoningEffortControl
+                    selectedModel={selectedModel}
+                    reasoningEffort={reasoningEffort}
+                    setReasoningEffort={setReasoningEffort}
+                    inputRef={inputRef}
+                    autoRoutedModel={autoRoutedModel}
                   />
 
                   {/* Action button: Stop / Voice / Send */}

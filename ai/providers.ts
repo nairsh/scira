@@ -14,6 +14,7 @@ import { cohere } from '@ai-sdk/cohere';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import { createRetryable } from 'ai-retry';
 import { createWorkersAI } from 'workers-ai-provider';
+import { getModelConfig, getModelProvider } from './models';
 
 const ark = createOpenAICompatible({
   name: 'ark',
@@ -98,26 +99,33 @@ export interface UserProviderKeys {
   };
 }
 
+function createDirectProviders(keys: UserProviderKeys = {}) {
+  const baseUrls = keys.baseUrls ?? {};
+
+  return {
+    xai: createXai({ apiKey: keys.xai, baseURL: baseUrls.xai }),
+    groq: createGroq({ apiKey: keys.groq }),
+    google: createGoogleGenerativeAI({ apiKey: keys.google, baseURL: baseUrls.google }),
+    anthropic: createAnthropic({ apiKey: keys.anthropic, baseURL: baseUrls.anthropic }),
+    mistral: createMistral({ apiKey: keys.mistral, baseURL: baseUrls.mistral }),
+    openai: createOpenAI({
+      apiKey: keys.openai,
+      baseURL: baseUrls.openai,
+      fetch: wsFetch,
+    }),
+    openaiFallback: createOpenAI({
+      apiKey: keys.openai ?? process.env.OPENAI_API_KEY_2,
+      baseURL: baseUrls.openai,
+      fetch: wsFetch,
+    }),
+  };
+}
+
 // When a key is undefined, each SDK falls back to its usual env variable
 // (OPENAI_API_KEY, ANTHROPIC_API_KEY, GOOGLE_GENERATIVE_AI_API_KEY, ...).
 // When a baseURL is undefined, each SDK falls back to its default endpoint.
 function buildSciraProvider(keys: UserProviderKeys = {}) {
-  const baseUrls = keys.baseUrls ?? {};
-  const xai = createXai({ apiKey: keys.xai, baseURL: baseUrls.xai });
-  const groq = createGroq({ apiKey: keys.groq });
-  const google = createGoogleGenerativeAI({ apiKey: keys.google, baseURL: baseUrls.google });
-  const anthropic = createAnthropic({ apiKey: keys.anthropic, baseURL: baseUrls.anthropic });
-  const mistral = createMistral({ apiKey: keys.mistral, baseURL: baseUrls.mistral });
-  const openai = createOpenAI({
-    apiKey: keys.openai,
-    baseURL: baseUrls.openai,
-    fetch: wsFetch,
-  });
-  const openai_2 = createOpenAI({
-    apiKey: keys.openai ?? process.env.OPENAI_API_KEY_2,
-    baseURL: baseUrls.openai,
-    fetch: wsFetch,
-  });
+  const { xai, groq, google, anthropic, mistral, openai, openaiFallback: openai_2 } = createDirectProviders(keys);
 
   return customProvider({
     languageModels: {
@@ -543,6 +551,28 @@ export function getSciraProvider(keys?: UserProviderKeys) {
   }
   providerCache.set(cacheKey, provider);
   return provider;
+}
+
+export function resolveLanguageModel(modelId: string, keys?: UserProviderKeys) {
+  if (getModelConfig(modelId)) {
+    return getSciraProvider(keys).languageModel(modelId);
+  }
+
+  const { xai, google, anthropic, mistral, openai } = createDirectProviders(keys);
+
+  switch (getModelProvider(modelId)) {
+    case 'xai':
+      return xai(modelId);
+    case 'google':
+      return google(modelId);
+    case 'anthropic':
+      return anthropic(modelId);
+    case 'mistral':
+      return mistral(modelId);
+    case 'openai':
+    default:
+      return openai(modelId);
+  }
 }
 
 // Re-export all model data and pure helpers from the client-safe models module

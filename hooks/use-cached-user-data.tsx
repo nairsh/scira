@@ -5,7 +5,7 @@ import { useUserData } from '@/hooks/use-user-data';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { useSession } from '@/lib/auth-client';
 import { type ComprehensiveUserData } from '@/lib/user-data';
-import { shouldBypassRateLimits } from '@/ai/models';
+import { AUTH_DISABLED, shouldBypassRateLimits } from '@/ai/models';
 
 export function useCachedUserData() {
   const { data: session, isPending: isSessionPending } = useSession();
@@ -44,9 +44,10 @@ export function useCachedUserData() {
   const isLoading = !cachedUser && isFreshLoading;
 
   // Recalculate derived properties based on current user data
-  const isProUser = Boolean(user?.isProUser);
+  const hasLocalPaidAccess = AUTH_DISABLED && Boolean(user);
+  const isProUser = hasLocalPaidAccess || Boolean(user?.isProUser);
   const proSource = user?.proSource || 'none';
-  const subscriptionStatus = user?.subscriptionStatus || 'none';
+  const subscriptionStatus = hasLocalPaidAccess ? 'active' : user?.subscriptionStatus || 'none';
 
   // Helper function to check if user should have unlimited access for specific models
   const shouldBypassLimitsForModel = (selectedModel: string) => {
@@ -81,14 +82,14 @@ export function useCachedUserData() {
     subscriptionHistory: user?.subscriptionHistory || [],
 
     // Rate limiting helpers
-    shouldCheckLimits: Boolean(!isLoading && user && !user.isProUser),
+    shouldCheckLimits: Boolean(!AUTH_DISABLED && !isLoading && user && !user.isProUser),
     shouldBypassLimitsForModel,
 
     // Subscription status checks
-    hasActiveSubscription: user?.subscriptionStatus === 'active',
-    isSubscriptionCanceled: user?.subscriptionStatus === 'canceled',
-    isSubscriptionExpired: user?.subscriptionStatus === 'expired',
-    hasNoSubscription: user?.subscriptionStatus === 'none',
+    hasActiveSubscription: subscriptionStatus === 'active',
+    isSubscriptionCanceled: subscriptionStatus === 'canceled',
+    isSubscriptionExpired: subscriptionStatus === 'expired',
+    hasNoSubscription: subscriptionStatus === 'none',
 
     // Legacy compatibility helpers
     subscriptionData: user?.polarSubscription
@@ -101,7 +102,7 @@ export function useCachedUserData() {
     // Map dodoSubscription to legacy dodoProStatus structure for settings dialog
     dodoProStatus: user?.dodoSubscription
       ? {
-        isProUser: proSource === 'dodo' && isProUser,
+        isProUser: AUTH_DISABLED ? true : proSource === 'dodo' && isProUser,
         hasSubscriptions: user.dodoSubscription.hasSubscriptions,
         expiresAt: user.dodoSubscription.expiresAt,
         mostRecentSubscription: user.dodoSubscription.mostRecentSubscription,

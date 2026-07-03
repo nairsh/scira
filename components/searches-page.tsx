@@ -31,7 +31,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { Globe, MoreHorizontal, Check, Pencil, Trash2, Share2, Lock, Plus, Pin, PinOff, Clock, Cpu, ChevronDown } from 'lucide-react';
+import { Globe, MoreHorizontal, Check, Pencil, Trash2, Share2, Lock, Plus, Pin, PinOff, Clock, ChevronDown } from 'lucide-react';
 import { sileo } from 'sileo';
 import Link from 'next/link';
 import {
@@ -48,7 +48,8 @@ import { SidebarTrigger } from '@/components/ui/sidebar';
 import { HugeiconsIcon } from '@hugeicons/react';
 import { FolderLibraryIcon, Search01Icon } from '@hugeicons/core-free-icons';
 import { cn } from '@/lib/utils';
-import { models } from '@/ai/models';
+import { getModelProvider, models } from '@/ai/models';
+import { ProviderIcon } from '@/components/ui/model-selector';
 import { DropdownMenuCheckboxItem, DropdownMenuLabel } from '@/components/ui/dropdown-menu';
 
 // Map a raw model value (e.g. "scira-grok-3") to a short display label
@@ -413,7 +414,7 @@ export function SearchesPage({ userId }: SearchesPageProps) {
           <div className="flex items-center gap-2 pt-0.5 flex-wrap">
             {modelLabel && (
               <span className="inline-flex items-center gap-1 text-xs text-muted-foreground/50 border border-border/50 rounded-sm px-1.5 py-0.5 leading-none">
-                <Cpu className="size-3" />
+                <ProviderIcon provider={getModelProvider(chat.model || '')} size={12} className="text-muted-foreground/50" />
                 {modelLabel}
               </span>
             )}

@@ -101,6 +101,8 @@ interface AutoRouterConfig {
   }>;
 }
 
+type ReasoningEffortPreference = 'auto' | 'off' | 'low' | 'medium' | 'high';
+
 const INITIAL_QUERY_DEDUPE_WINDOW_MS = 5000;
 
 const ChatInterface = memo(
@@ -166,6 +168,10 @@ const ChatInterface = memo(
     }, [pathname, localChatTitle, headerMenuOpen, measureHeaderMenuAlignment]);
 
     const [selectedModel, setSelectedModel] = useLocalStorage('scira-selected-model', 'scira-default');
+    const [reasoningEffort, setReasoningEffort] = useLocalStorage<ReasoningEffortPreference>(
+      'scira-reasoning-effort',
+      'auto',
+    );
     const initialGroupDefault = (
       groupParam ? (groupParam as unknown as SearchGroupId) : ('web' as SearchGroupId)
     ) as SearchGroupId;
@@ -566,6 +572,7 @@ const ChatInterface = memo(
     const selectedConnectorsRef = useRef(selectedConnectors);
     const isMultiAgentModeEnabledRef = useRef(isMultiAgentModeEnabled);
     const isTemporaryChatRef = useRef(isTemporaryChat);
+    const reasoningEffortRef = useRef(reasoningEffort);
 
     // Update refs whenever state changes - this ensures we always have current values
     selectedModelRef.current = effectiveSelectedModel;
@@ -577,6 +584,7 @@ const ChatInterface = memo(
     selectedConnectorsRef.current = selectedConnectors;
     isMultiAgentModeEnabledRef.current = isMultiAgentModeEnabled;
     isTemporaryChatRef.current = isTemporaryChat;
+    reasoningEffortRef.current = reasoningEffort;
 
     const [activeElicitation, setActiveElicitation] = useState<ElicitationData | null>(null);
     const dismissedElicitationIdsRef = useRef<Set<string>>(new Set());
@@ -626,6 +634,7 @@ const ChatInterface = memo(
               extremeSearchModel: extremeSearchModelRef.current,
               selectedConnectors: selectedConnectorsRef.current,
               isTemporaryChat: isTemporaryChatRef.current,
+              reasoningEffort: reasoningEffortRef.current,
               ...(initialChatId ? { chat_id: initialChatId } : {}),
               ...body,
             },
@@ -1641,6 +1650,8 @@ const ChatInterface = memo(
                       sendMessage={sendMessageWithAutoRouting}
                       selectedModel={selectedModel}
                       setSelectedModel={handleModelChange}
+                      reasoningEffort={reasoningEffort}
+                      setReasoningEffort={setReasoningEffort}
                       resetSuggestedQuestions={resetSuggestedQuestions}
                       lastSubmittedQueryRef={lastSubmittedQueryRef}
                       selectedGroup={effectiveSelectedGroup}

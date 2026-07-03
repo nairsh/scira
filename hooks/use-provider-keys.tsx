@@ -1,12 +1,21 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Model, ModelProvider } from '@/ai/models';
-import { getModelProvider } from '@/ai/models';
-import { getProviderKeysAction, saveProviderKeysAction } from '@/app/actions';
+import { getModelProvider, models as staticModels } from '@/ai/models';
 import {
+  fetchProviderModelsAction,
+  getProviderKeysAction,
+  getProviderModelCatalogsAction,
+  getProviderSettingsAction,
+  saveProviderKeysAction,
+  saveProviderSettingsAction,
+} from '@/app/actions';
+import {
+  type ProviderCatalogModel,
   type ProviderApiKeys,
+  type ProviderModelCatalogs,
   type ProviderSettingsMap,
   type ServerConfiguredProviders,
   KEYED_MODEL_PROVIDERS,
@@ -17,8 +26,12 @@ import {
 } from '@/lib/local-settings';
 
 const PROVIDER_KEYS_QUERY_KEY = ['provider-api-keys'] as const;
+const PROVIDER_SETTINGS_QUERY_KEY = ['provider-settings'] as const;
+const PROVIDER_MODEL_CATALOGS_QUERY_KEY = ['provider-model-catalogs'] as const;
 
 const EMPTY_KEYS: ProviderApiKeys = {};
+const EMPTY_SETTINGS: ProviderSettingsMap = {};
+const EMPTY_CATALOGS: ProviderModelCatalogs = {};
 
 /**
  * Per-user provider API keys, stored server-side (encrypted) and cached via
@@ -96,7 +109,30 @@ export function useConfiguredProviders() {
 
 /** Per-provider enable/model preferences, synced across tabs/components. */
 export function useProviderSettings(): [ProviderSettingsMap, (next: ProviderSettingsMap) => void] {
-  const [settings, setSettingsState] = useState<ProviderSettingsMap>({});
+  const queryClient = useQueryClient();
+  const [settings, setSettingsState] = useState<ProviderSettingsMap>(() => getStoredProviderSettings());
+  const { data } = useQuery({
+    queryKey: PROVIDER_SETTINGS_QUERY_KEY,
+    queryFn: () => getProviderSettingsAction(),
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
+
+  useEffect(() => {
+    if (!data) return;
+    const localSettings = getStoredProviderSettings();
+    if (Object.keys(data).length === 0 && Object.keys(localSettings).length > 0) {
+      void saveProviderSettingsAction(localSettings)
+        .catch(() => {})
+        .finally(() => {
+          queryClient.invalidateQueries({ queryKey: PROVIDER_SETTINGS_QUERY_KEY });
+        });
+      setSettingsState(localSettings);
+      return;
+    }
+    setStoredProviderSettings(data);
+    setSettingsState(data);
+  }, [data, queryClient]);
 
   useEffect(() => {
     setSettingsState(getStoredProviderSettings());
@@ -115,12 +151,86 @@ export function useProviderSettings(): [ProviderSettingsMap, (next: ProviderSett
     };
   }, []);
 
-  const setSettings = useCallback((next: ProviderSettingsMap) => {
-    setStoredProviderSettings(next);
-    setSettingsState(getStoredProviderSettings());
-  }, []);
+  const setSettings = useCallback(
+    (next: ProviderSettingsMap) => {
+      setStoredProviderSettings(next);
+      setSettingsState(getStoredProviderSettings());
+      queryClient.setQueryData(PROVIDER_SETTINGS_QUERY_KEY, next);
+      void saveProviderSettingsAction(next)
+        .catch(() => {})
+        .finally(() => {
+          queryClient.invalidateQueries({ queryKey: PROVIDER_SETTINGS_QUERY_KEY });
+        });
+    },
+    [queryClient],
+  );
 
   return [settings, setSettings];
+}
+
+export function useProviderModelCatalogs() {
+  const queryClient = useQueryClient();
+  const query = useQuery({
+    queryKey: PROVIDER_MODEL_CATALOGS_QUERY_KEY,
+    queryFn: () => getProviderModelCatalogsAction(),
+    staleTime: 60 * 1000,
+    refetchOnWindowFocus: false,
+  });
+
+  const refetchProviderModels = useCallback(
+    async (provider: ModelProvider) => {
+      const result = await fetchProviderModelsAction(provider);
+      if (result.success) {
+        await queryClient.invalidateQueries({ queryKey: PROVIDER_MODEL_CATALOGS_QUERY_KEY });
+      }
+      return result;
+    },
+    [queryClient],
+  );
+
+  return {
+    ...query,
+    data: query.data ?? EMPTY_CATALOGS,
+    refetchProviderModels,
+  };
+}
+
+function catalogModelToUiModel(provider: ModelProvider, model: ProviderCatalogModel): Model {
+  return {
+    value: model.id,
+    label: model.label || model.id,
+    description: model.description || `${model.label || model.id} from your ${provider} account`,
+    vision: model.vision ?? false,
+    reasoning: model.reasoning ?? false,
+    experimental: model.experimental ?? false,
+    category: 'Custom',
+    pdf: false,
+    pro: false,
+    requiresAuth: true,
+    freeUnlimited: false,
+    maxOutputTokens: model.maxOutputTokens ?? 8000,
+    provider,
+  };
+}
+
+export function useAvailableModels(): Model[] {
+  const { data: catalogs } = useProviderModelCatalogs();
+
+  return useMemo(() => {
+    const keyedProviders = new Set<ModelProvider>(Object.keys(KEYED_MODEL_PROVIDERS) as ModelProvider[]);
+    const merged = staticModels.filter((model) => {
+      const provider = model.provider || getModelProvider(model.value, model.label);
+      if (!keyedProviders.has(provider)) return true;
+      return model.value.startsWith('scira-');
+    });
+
+    for (const [provider, providerModels] of Object.entries(catalogs) as [ModelProvider, ProviderCatalogModel[]][]) {
+      if (!providerModels?.length) continue;
+      merged.push(...providerModels.map((model) => catalogModelToUiModel(provider, model)));
+    }
+
+    return merged;
+  }, [catalogs]);
 }
 
 /**

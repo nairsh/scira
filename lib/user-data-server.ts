@@ -9,6 +9,7 @@ import { headers } from 'next/headers';
 import { getCustomInstructionsByUserId, getUserPreferencesByUserId } from './db/queries';
 import type { CustomInstructions, UserPreferences } from './db/schema';
 import { getDodoProStatus, setDodoProStatus, sessionCache, createSessionKey } from './performance-cache';
+import { AUTH_DISABLED } from '@/ai/models';
 
 // Reverse mapping: userId → Set of session tokens, so we can invalidate all sessions when user data changes
 const userSessionTokens = new Map<string, Set<string>>();
@@ -336,6 +337,17 @@ export const getLightweightUserAuth = cache(async (): Promise<LightweightUserAut
 
     const userId = session.user.id;
 
+    if (AUTH_DISABLED) {
+      const lightweightData: LightweightUserAuth = {
+        userId,
+        email: session.user.email,
+        isProUser: true,
+        isMaxUser: true,
+      };
+      setCachedLightweightAuth(userId, lightweightData);
+      return lightweightData;
+    }
+
     // Check lightweight cache first
     const cached = getCachedLightweightAuth(userId);
     if (cached) {
@@ -543,6 +555,27 @@ export const getComprehensiveUserData = cache(async (): Promise<ComprehensiveUse
     }
 
     const userData = userWithSubscriptions[0];
+
+    if (AUTH_DISABLED) {
+      const comprehensiveData: ComprehensiveUserData = {
+        id: userData.userId,
+        email: userData.email,
+        emailVerified: userData.emailVerified,
+        name: userData.name || userData.email.split('@')[0],
+        image: userData.image,
+        createdAt: userData.userCreatedAt,
+        updatedAt: userData.userUpdatedAt,
+        isProUser: true,
+        isMaxUser: true,
+        planTier: 'max',
+        proSource: 'none',
+        subscriptionStatus: 'active',
+        subscriptionHistory: dodoSubscriptions,
+      };
+
+      setCachedUserData(userId, comprehensiveData);
+      return comprehensiveData;
+    }
 
     // Process Polar subscriptions from the joined data
     const polarSubscriptions = userWithSubscriptions

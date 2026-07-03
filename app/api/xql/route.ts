@@ -15,6 +15,7 @@ import { ChatSDKError } from '@/lib/errors';
 
 import { markdownJoinerTransform } from '@/lib/parser';
 import { scira } from '@/ai/providers';
+import { AUTH_DISABLED } from '@/ai/models';
 
 import { z } from 'zod';
 import { xai } from '@ai-sdk/xai';
@@ -131,7 +132,7 @@ export async function POST(req: Request) {
     return new ChatSDKError('unauthorized:auth', 'Authentication required to use this feature').toResponse();
   }
 
-  if (!user.isProUser) {
+  if (!AUTH_DISABLED && !user.isProUser) {
     return new ChatSDKError('upgrade_required:auth', 'This feature requires a Pro subscription').toResponse();
   }
 

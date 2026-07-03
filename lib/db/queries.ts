@@ -26,6 +26,7 @@ import { db, maindb } from './index';
 import { getDodoSubscriptions, setDodoSubscriptions, getDodoProStatus, setDodoProStatus } from '../performance-cache';
 import { all } from 'better-all';
 import { getBetterAllOptions } from '@/lib/better-all';
+import type { ProviderModelCatalogs, ProviderSettingsMap } from '@/lib/local-settings';
 
 type VisibilityType = 'public' | 'private';
 type DodoSubscriptionRow = typeof dodosubscription.$inferSelect;
@@ -1215,6 +1216,11 @@ export async function upsertUserPreferences({
         model: string;
       }>;
     };
+    'scira-preferred-models'?: string[];
+    'scira-visible-modes'?: string[];
+    'scira-task-model'?: string;
+    'scira-provider-settings'?: ProviderSettingsMap;
+    'scira-provider-model-catalogs'?: ProviderModelCatalogs;
   }>;
 }) {
   try {
