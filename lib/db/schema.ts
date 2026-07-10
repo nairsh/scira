@@ -90,6 +90,47 @@ export const verification = pgTable(
   (table) => [index('verification_identifier_idx').on(table.identifier)],
 );
 
+// Projects group chats and give them shared context: custom instructions and
+// uploaded files that are injected into every chat inside the project.
+export const project = pgTable(
+  'project',
+  {
+    id: text('id')
+      .primaryKey()
+      .$defaultFn(() => generateId()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    instructions: text('instructions'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [index('project_userId_idx').on(table.userId)],
+);
+
+export const projectFile = pgTable(
+  'project_file',
+  {
+    id: text('id')
+      .primaryKey()
+      .$defaultFn(() => generateId()),
+    projectId: text('project_id')
+      .notNull()
+      .references(() => project.id, { onDelete: 'cascade' }),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    fileName: text('file_name').notNull(),
+    url: text('url').notNull(),
+    mediaType: text('media_type'),
+    size: integer('size'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => [index('projectFile_projectId_idx').on(table.projectId)],
+);
+
 export const chat = pgTable(
   'chat',
   {
@@ -107,11 +148,13 @@ export const chat = pgTable(
     visibility: varchar('visibility', { enum: ['public', 'private'] })
       .notNull()
       .default('private'),
+    projectId: text('project_id').references(() => project.id, { onDelete: 'set null' }),
   },
   (table) => [
     index('chat_userId_idx').on(table.userId),
     index('chat_userId_createdAt_idx').on(table.userId, table.createdAt),
     index('chat_userId_isPinned_updatedAt_idx').on(table.userId, table.isPinned, table.updatedAt),
+    index('chat_projectId_idx').on(table.projectId),
   ],
 );
 
@@ -369,6 +412,7 @@ export const userPreferences = pgTable('user_preferences', {
       'scira-preferred-models'?: string[];
       'scira-visible-modes'?: string[];
       'scira-task-model'?: string;
+      'scira-judge-model'?: string;
       'scira-provider-settings'?: ProviderSettingsMap;
       'scira-provider-model-catalogs'?: ProviderModelCatalogs;
     }>()
@@ -568,6 +612,23 @@ export const userRelations = relations(user, ({ many }) => ({
   dodoSubscriptions: many(dodosubscription),
   lookouts: many(lookout),
   mcpServers: many(userMcpServer),
+  projects: many(project),
+}));
+
+export const projectRelations = relations(project, ({ one, many }) => ({
+  user: one(user, {
+    fields: [project.userId],
+    references: [user.id],
+  }),
+  files: many(projectFile),
+  chats: many(chat),
+}));
+
+export const projectFileRelations = relations(projectFile, ({ one }) => ({
+  project: one(project, {
+    fields: [projectFile.projectId],
+    references: [project.id],
+  }),
 }));
 
 export const sessionRelations = relations(session, ({ one }) => ({
@@ -588,6 +649,10 @@ export const chatRelations = relations(chat, ({ one, many }) => ({
   user: one(user, {
     fields: [chat.userId],
     references: [user.id],
+  }),
+  project: one(project, {
+    fields: [chat.projectId],
+    references: [project.id],
   }),
   messages: many(message),
   streams: many(stream),
@@ -683,3 +748,5 @@ export type UserPreferences = InferSelectModel<typeof userPreferences>;
 export type Lookout = InferSelectModel<typeof lookout>;
 export type UserMcpServer = InferSelectModel<typeof userMcpServer>;
 export type BuildSession = InferSelectModel<typeof buildSession>;
+export type Project = InferSelectModel<typeof project>;
+export type ProjectFile = InferSelectModel<typeof projectFile>;

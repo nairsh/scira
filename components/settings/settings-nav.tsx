@@ -92,3 +92,46 @@ export function SidebarSettingsNav({
     </>
   );
 }
+
+export function SettingsSectionRail({
+  sections,
+  activeTab,
+  onNavigate,
+}: {
+  sections: SettingsSection[];
+  activeTab: string;
+  onNavigate?: () => void;
+}) {
+  return (
+    <aside className="hidden lg:block w-64 shrink-0 border-r border-border/40">
+      <div className="sticky top-14 px-4 py-6">
+        <div className="mb-3 px-2">
+          <span className="font-pixel text-[11px] text-muted-foreground/60 uppercase tracking-[0.12em]">
+            Sections
+          </span>
+        </div>
+        <nav className="space-y-1">
+          {sections.map((section, index) => (
+            <Link
+              key={section.value}
+              href={`/settings?tab=${section.value}`}
+              onClick={onNavigate}
+              className={cn(
+                'flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors',
+                activeTab === section.value
+                  ? 'bg-primary/10 text-foreground font-medium'
+                  : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
+              )}
+            >
+              <span className="w-5 text-[11px] tabular-nums text-muted-foreground/60">
+                {String(index + 1).padStart(2, '0')}
+              </span>
+              <HugeiconsIcon icon={section.icon} size={18} strokeWidth={1.5} />
+              <span>{section.label}</span>
+            </Link>
+          ))}
+        </nav>
+      </div>
+    </aside>
+  );
+}

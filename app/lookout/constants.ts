@@ -11,8 +11,8 @@ import {
 
 // Search modes available for lookouts (non-auth-required modes only)
 export const LOOKOUT_SEARCH_MODES = [
-  { value: 'extreme', label: 'Extreme', icon: AtomicPowerIcon, description: 'Deep research with multiple sources' },
-  { value: 'web', label: 'Web', icon: GlobalSearchIcon, description: 'Search across the web' },
+  { value: 'extreme', label: 'Research Agent', icon: AtomicPowerIcon, description: 'Deep research with multiple sources' },
+  { value: 'web', label: 'Search', icon: GlobalSearchIcon, description: 'Search across the web' },
   { value: 'academic', label: 'Academic', icon: MicroscopeIcon, description: 'Search academic papers' },
   { value: 'youtube', label: 'YouTube', icon: YoutubeIcon, description: 'Search YouTube videos' },
   { value: 'reddit', label: 'Reddit', icon: RedditIcon, description: 'Search Reddit posts' },

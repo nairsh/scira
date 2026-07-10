@@ -432,8 +432,8 @@ export function PreferencesSection({
     setExtremeSearchModel(newModel);
     const label = extremeSearchModels.find((m) => m.value === newModel)?.label ?? newModel;
     sileo.success({
-      title: `Extreme Agent model changed to ${label}`,
-      description: 'This will be used for extreme search mode',
+      title: `Research Agent model changed to ${label}`,
+      description: 'This will be used for research agent mode',
       icon: <Sparkles className="h-4 w-4" />,
     });
   };
@@ -711,7 +711,7 @@ export function PreferencesSection({
               <div className="flex items-center justify-between py-3.5 gap-6">
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
-                    <p className="text-sm font-medium">Extreme Agent Model</p>
+                    <p className="text-sm font-medium">Research Agent Model</p>
                     {!hasPaidAccess && (
                       <span className="font-pixel text-xs text-muted-foreground/50 uppercase tracking-wider">Pro</span>
                     )}
@@ -1304,7 +1304,7 @@ export function UsageSection({ user }: any) {
           <div className={cn('px-4 py-3', user?.isMaxUser && 'border-r border-border/40')}>
             <div className="flex items-center gap-1.5 mb-1">
               <LightningIcon className="h-3 w-3 text-muted-foreground/40" />
-              <span className="text-[11px] text-muted-foreground">Extreme</span>
+              <span className="text-[11px] text-muted-foreground">Research</span>
             </div>
             {usageLoading ? (
               <Skeleton className="h-6 w-10" />

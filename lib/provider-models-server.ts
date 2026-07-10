@@ -1,6 +1,13 @@
 import 'server-only';
 
-import type { ModelProvider } from '@/ai/models';
+import {
+  CUSTOM_MODEL_PREFIX,
+  getModelProvider,
+  hasReasoningSupport,
+  models as staticModels,
+  type Model,
+  type ModelProvider,
+} from '@/ai/models';
 import type { ProviderCatalogModel } from '@/lib/local-settings';
 
 const OPENAI_CHAT_PREFIXES = ['gpt-', 'o', 'chatgpt-', 'codex-'];
@@ -22,6 +29,17 @@ function prettifyModelId(id: string): string {
       return part.charAt(0).toUpperCase() + part.slice(1);
     })
     .join(' ');
+}
+
+function supportsOpenAIReasoningEffort(id: string): boolean {
+  const normalized = id.toLowerCase();
+  return (
+    normalized.startsWith('o') ||
+    normalized.includes('codex') ||
+    normalized === 'gpt-5' ||
+    normalized.startsWith('gpt-5-') ||
+    normalized.startsWith('gpt-5.')
+  );
 }
 
 function dedupeAndSort(models: ProviderCatalogModel[]): ProviderCatalogModel[] {
@@ -74,7 +92,7 @@ async function fetchOpenAIModels(apiKey: string, baseUrl: string): Promise<Provi
         label: prettifyModelId(id),
         description: 'Model available on your OpenAI account',
         maxOutputTokens: 8000,
-        reasoning: id.startsWith('o') || id.includes('codex'),
+        reasoning: supportsOpenAIReasoningEffort(id),
       })),
   );
 }
@@ -164,6 +182,86 @@ async function fetchMistralModels(apiKey: string, baseUrl: string): Promise<Prov
   );
 }
 
+/** Loose form used to match catalog ids against known models: alnum only. */
+function compactModelName(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** Static models indexed by their compacted label and underlying value. */
+let knownModelIndex: Map<string, Model> | null = null;
+function getKnownModelIndex(): Map<string, Model> {
+  if (knownModelIndex) return knownModelIndex;
+  knownModelIndex = new Map<string, Model>();
+  for (const model of staticModels) {
+    const byLabel = compactModelName(model.label);
+    const byValue = compactModelName(model.value.replace(/^scira-/, ''));
+    if (byLabel && !knownModelIndex.has(byLabel)) knownModelIndex.set(byLabel, model);
+    if (byValue && !knownModelIndex.has(byValue)) knownModelIndex.set(byValue, model);
+  }
+  return knownModelIndex;
+}
+
+/** Best-effort match of a custom-endpoint model id to a known built-in model. */
+function matchKnownModel(rawId: string): Model | undefined {
+  const withoutVendor = rawId.includes('/') ? rawId.slice(rawId.indexOf('/') + 1) : rawId;
+  const compact = compactModelName(withoutVendor);
+  if (!compact) return undefined;
+  const index = getKnownModelIndex();
+  const exact = index.get(compact);
+  if (exact) return exact;
+  // Fall back to prefix containment (e.g. "gpt-5.2-2025-01-01" → "gpt-5.2").
+  let best: Model | undefined;
+  let bestLength = 0;
+  for (const [key, model] of index) {
+    if (key.length > bestLength && compact.startsWith(key)) {
+      best = model;
+      bestLength = key.length;
+    }
+  }
+  return best;
+}
+
+const VISION_ID_PATTERN = /gpt-4o|gpt-4\.1|gpt-5|gpt-image|o3|o4|gemini|claude|pixtral|vision|(^|[-/])vl?($|[-.])|-vl-|4v/i;
+
+/**
+ * Fetches models from a custom OpenAI-compatible endpoint (LiteLLM, etc.) and
+ * maps each one to a known provider/model so it inherits the right logo,
+ * reasoning support, and effort levels.
+ */
+async function fetchCustomModels(apiKey: string, baseUrl: string | undefined): Promise<ProviderCatalogModel[]> {
+  if (!baseUrl) {
+    throw new Error('Set the API Proxy URL for the Custom provider first (e.g. your LiteLLM base URL).');
+  }
+  const rawModels = await fetchOpenAICompatibleModels({ apiKey, baseUrl });
+
+  return dedupeAndSort(
+    rawModels
+      .map((model) => String(model?.id ?? '').trim())
+      .filter(Boolean)
+      .map((rawId) => {
+        const prefixedId = `${CUSTOM_MODEL_PREFIX}${rawId}`;
+        const mappedProvider = getModelProvider(prefixedId);
+        const known = matchKnownModel(rawId);
+        const reasoning =
+          Boolean(known?.reasoning) ||
+          hasReasoningSupport(prefixedId) ||
+          /think|reason|magistral|(^|[-/])r1($|[-.])/i.test(rawId);
+        return {
+          id: prefixedId,
+          label: known?.label ?? prettifyModelId(rawId),
+          description: known
+            ? `${known.label} served via your custom endpoint`
+            : 'Model served via your custom endpoint',
+          maxOutputTokens: known?.maxOutputTokens ?? 8000,
+          vision: known?.vision ?? VISION_ID_PATTERN.test(rawId),
+          reasoning,
+          experimental: /preview|beta|exp/i.test(rawId),
+          ...(mappedProvider !== 'custom' ? { mappedProvider } : {}),
+        } satisfies ProviderCatalogModel;
+      }),
+  );
+}
+
 export async function fetchProviderModelsFromApi({
   provider,
   apiKey,
@@ -184,6 +282,8 @@ export async function fetchProviderModelsFromApi({
       return fetchXaiModels(apiKey, baseUrl || 'https://api.x.ai/v1');
     case 'mistral':
       return fetchMistralModels(apiKey, baseUrl || 'https://api.mistral.ai/v1');
+    case 'custom':
+      return fetchCustomModels(apiKey, baseUrl);
     default:
       throw new Error(`Model fetching is not supported for provider "${provider}"`);
   }

@@ -25,14 +25,20 @@ import {
   type ProviderKeyField,
   type ProviderKeyId,
 } from '@/lib/local-settings';
-import { getModelProvider, PROVIDERS, type Model, type ModelProvider } from '@/ai/models';
+import { getModelProvider, isCustomModel, PROVIDERS, type Model, type ModelProvider } from '@/ai/models';
 import { cn } from '@/lib/utils';
 
-/** All models grouped by UI provider, in registry order. */
+/**
+ * All models grouped by UI provider, in registry order. Custom-endpoint
+ * models display under their mapped provider elsewhere, but their settings
+ * (enable/disable toggles) live under the Custom provider here.
+ */
 function groupModelsByProvider(models: Model[]): Map<ModelProvider, Model[]> {
   const grouped = new Map<ModelProvider, Model[]>();
   for (const model of models) {
-    const provider = model.provider || getModelProvider(model.value, model.label);
+    const provider = isCustomModel(model.value)
+      ? 'custom'
+      : model.provider || getModelProvider(model.value, model.label);
     const list = grouped.get(provider);
     if (list) list.push(model);
     else grouped.set(provider, [model]);
@@ -568,7 +574,11 @@ export function ProvidersSection() {
 
   const keyedProviders = useMemo(
     () =>
-      (Object.keys(KEYED_MODEL_PROVIDERS) as ModelProvider[]).filter((provider) => modelsByProvider.has(provider)),
+      (Object.keys(KEYED_MODEL_PROVIDERS) as ModelProvider[]).filter(
+        // Keep Custom visible even before any models were fetched, so the
+        // endpoint can be configured in the first place.
+        (provider) => modelsByProvider.has(provider) || provider === 'custom',
+      ),
     [modelsByProvider],
   );
 

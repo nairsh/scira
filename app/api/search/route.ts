@@ -27,9 +27,11 @@ import {
   getModelParameters,
   getMaxOutputTokens,
   hasVisionSupport,
+  hasReasoningSupport,
   getModelProvider,
   resolveLanguageModel,
 } from '@/ai/providers';
+import { getComparableModelId, isCustomModel } from '@/ai/models';
 import { getUserProviderKeys } from '@/lib/server-provider-keys';
 import type { ProviderApiKeys } from '@/lib/local-settings';
 import {
@@ -45,6 +47,8 @@ import {
   incrementAnthropicUsage,
   incrementGoogleUsage,
   updateChatTitleById,
+  getProjectById,
+  getProjectFiles,
 } from '@/lib/db/queries';
 import { ChatSDKError } from '@/lib/errors';
 import { after } from 'next/server';
@@ -70,6 +74,7 @@ import { unauthenticatedRateLimit, getClientIdentifier } from '@/lib/rate-limit'
 import { loadConfiguredTools } from '@/lib/search/tool-loader';
 import { CohereChatModelOptions } from '@ai-sdk/cohere';
 import { xai } from '@ai-sdk/xai';
+import { inferDocumentMediaType } from '@/lib/utils';
 
 // Self-hosted build: identity (Better Auth session) is resolved so chats persist
 // per user, but the subscription/rate-limit gating that AUTH_DISABLED gates stays
@@ -79,9 +84,9 @@ import { xai } from '@ai-sdk/xai';
 // identity is fetched independently via getLightweightUser() below.
 const AUTH_DISABLED = true;
 
-const USER_PROVIDER_KEY_IDS = ['openai', 'anthropic', 'google', 'groq', 'xai', 'mistral'] as const;
+const USER_PROVIDER_KEY_IDS = ['openai', 'anthropic', 'google', 'groq', 'xai', 'mistral', 'custom'] as const;
 // Providers that support a user-supplied API proxy/base URL override.
-const USER_PROVIDER_BASE_URL_IDS = ['openai', 'anthropic', 'google', 'xai', 'mistral'] as const;
+const USER_PROVIDER_BASE_URL_IDS = ['openai', 'anthropic', 'google', 'xai', 'mistral', 'custom'] as const;
 
 /** Reads per-provider API proxy/base URLs from the `x-provider-base-urls` header. */
 function parseUserProviderBaseUrls(req: Request): UserProviderKeys['baseUrls'] | undefined {
@@ -145,56 +150,237 @@ interface CriticalChecksResult {
   shouldBypassLimits?: boolean;
 }
 
-type ReasoningEffortPreference = 'auto' | 'off' | 'low' | 'medium' | 'high';
+type ReasoningEffortPreference = 'auto' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 function normalizeReasoningEffortPreference(value: unknown): ReasoningEffortPreference {
   switch (value) {
     case 'auto':
     case 'off':
+    case 'minimal':
     case 'low':
     case 'medium':
     case 'high':
+    case 'xhigh':
+    case 'max':
       return value;
     default:
       return 'auto';
   }
 }
 
-function toOpenAIReasoningEffort(preference: Exclude<ReasoningEffortPreference, 'auto'>) {
+function toThreeLevelReasoningEffort(preference: Exclude<ReasoningEffortPreference, 'auto' | 'off'>) {
   switch (preference) {
-    case 'off':
-      return 'none' as const;
-    case 'low':
-      return 'minimal' as const;
-    case 'medium':
-      return 'medium' as const;
-    case 'high':
-      return 'high' as const;
-  }
-}
-
-function toQualitativeReasoningEffort(preference: Exclude<ReasoningEffortPreference, 'auto' | 'off'>) {
-  switch (preference) {
+    case 'minimal':
     case 'low':
       return 'low' as const;
     case 'medium':
       return 'medium' as const;
+    case 'xhigh':
+    case 'max':
     case 'high':
       return 'high' as const;
   }
 }
 
-function toBudget(preference: Exclude<ReasoningEffortPreference, 'auto'>, levels: { low: number; medium: number; high: number }) {
+function toBudget(
+  preference: Exclude<ReasoningEffortPreference, 'auto'>,
+  levels: { low: number; medium: number; high: number; xhigh?: number; max?: number },
+) {
   switch (preference) {
     case 'off':
       return 0;
+    case 'minimal':
     case 'low':
       return levels.low;
     case 'medium':
       return levels.medium;
+    case 'xhigh':
+      return levels.xhigh ?? levels.high;
+    case 'max':
+      return levels.max ?? levels.xhigh ?? levels.high;
     case 'high':
       return levels.high;
   }
+}
+
+function normalizeModelId(modelId: string) {
+  // Strip the custom-endpoint prefix and any vendor route segment (LiteLLM
+  // ids like `custom:openai/gpt-5.2`) so capability pattern checks see the
+  // underlying model id.
+  return getComparableModelId(modelId).toLowerCase().replace(/^scira-/, '');
+}
+
+function isLatestOpenAIFamily(modelId: string) {
+  return /^gpt-5\.(1|2|4|5)(?:$|[-.])/.test(normalizeModelId(modelId));
+}
+
+function isOpenAICodexFamily(modelId: string) {
+  return normalizeModelId(modelId).includes('codex');
+}
+
+function isOpenAIProFamily(modelId: string) {
+  return /^(gpt-5-pro|gpt-5\.(4|5)-pro)(?:$|[-.])/.test(normalizeModelId(modelId));
+}
+
+function toOpenAIReasoningEffortForModel(modelId: string, preference: Exclude<ReasoningEffortPreference, 'auto'>) {
+  if (isOpenAIProFamily(modelId)) {
+    if (normalizeModelId(modelId).startsWith('gpt-5-pro')) return 'high' as const;
+    switch (preference) {
+      case 'xhigh':
+      case 'max':
+        return 'xhigh' as const;
+      case 'high':
+        return 'high' as const;
+      default:
+        return 'medium' as const;
+    }
+  }
+
+  if (isLatestOpenAIFamily(modelId) && !isOpenAICodexFamily(modelId)) {
+    switch (preference) {
+      case 'off':
+        return 'none' as const;
+      case 'minimal':
+      case 'low':
+        return 'low' as const;
+      case 'medium':
+        return 'medium' as const;
+      case 'xhigh':
+      case 'max':
+        return 'xhigh' as const;
+      case 'high':
+        return 'high' as const;
+    }
+  }
+
+  if (isOpenAICodexFamily(modelId)) {
+    switch (preference) {
+      case 'off':
+      case 'minimal':
+      case 'low':
+        return 'low' as const;
+      case 'medium':
+        return 'medium' as const;
+      case 'xhigh':
+      case 'max':
+        return 'xhigh' as const;
+      case 'high':
+        return 'high' as const;
+    }
+  }
+
+  switch (preference) {
+    case 'off':
+      return 'minimal' as const;
+    case 'minimal':
+      return 'minimal' as const;
+    case 'low':
+      return 'low' as const;
+    case 'medium':
+      return 'medium' as const;
+    case 'xhigh':
+    case 'max':
+      return 'high' as const;
+    case 'high':
+      return 'high' as const;
+  }
+}
+
+function toAnthropicEffortForModel(
+  modelId: string,
+  preference: Exclude<ReasoningEffortPreference, 'auto' | 'off'>,
+) {
+  const normalized = normalizeModelId(modelId);
+
+  if (
+    normalized.includes('anthropic-sonnet-4.6-think') ||
+    normalized.includes('anthropic-opus-4.6-think') ||
+    normalized.startsWith('claude-sonnet-4.6') ||
+    normalized.startsWith('claude-opus-4.6')
+  ) {
+    switch (preference) {
+      case 'minimal':
+      case 'low':
+        return 'low' as const;
+      case 'medium':
+        return 'medium' as const;
+      case 'xhigh':
+      case 'max':
+        return 'max' as const;
+      case 'high':
+        return 'high' as const;
+    }
+  }
+
+  if (
+    normalized.includes('anthropic-sonnet-5') ||
+    normalized.includes('anthropic-opus-4.7') ||
+    normalized.includes('anthropic-opus-4.8') ||
+    normalized.includes('anthropic-fable-5') ||
+    normalized.includes('anthropic-mythos-5')
+    || normalized.startsWith('claude-sonnet-5')
+    || normalized.startsWith('claude-opus-4.7')
+    || normalized.startsWith('claude-opus-4.8')
+    || normalized.startsWith('claude-fable-5')
+    || normalized.startsWith('claude-mythos-5')
+  ) {
+    switch (preference) {
+      case 'minimal':
+      case 'low':
+        return 'low' as const;
+      case 'medium':
+        return 'medium' as const;
+      case 'high':
+        return 'high' as const;
+      case 'xhigh':
+        return 'xhigh' as const;
+      case 'max':
+        return 'max' as const;
+    }
+  }
+
+  return toThreeLevelReasoningEffort(preference);
+}
+
+function getGemini2_5ThinkingBudget(modelId: string, preference: ReasoningEffortPreference) {
+  const normalizedModel = normalizeModelId(modelId);
+  const isPro = normalizedModel === 'google-pro-think' || normalizedModel.startsWith('gemini-2.5-pro');
+
+  switch (preference) {
+    case 'auto':
+      return null;
+    case 'off':
+      return isPro ? 1024 : 0;
+    case 'minimal':
+    case 'low':
+      return 1024;
+    case 'medium':
+      return 8192;
+    case 'xhigh':
+    case 'max':
+    case 'high':
+      return 24576;
+  }
+}
+
+function getGemini3ThinkingConfig(modelId: string, preference: ReasoningEffortPreference) {
+  if (preference === 'auto') return null;
+
+  const normalizedModel = normalizeModelId(modelId);
+  const minimumLevel = normalizedModel === 'gemini-3.1-pro' ? 'low' : 'minimal';
+
+  if (preference === 'off') {
+    return {
+      thinkingLevel: minimumLevel,
+      includeThoughts: false,
+    } as const;
+  }
+
+  return {
+    thinkingLevel:
+      preference === 'minimal' ? ('minimal' as const) : toThreeLevelReasoningEffort(preference),
+    includeThoughts: true,
+  } as const;
 }
 
 interface ChatInitializationParams {
@@ -209,6 +395,7 @@ interface ChatInitializationParams {
   model: string;
   isTemporaryChat: boolean;
   enableDetailedTiming?: boolean;
+  projectIdPromise?: Promise<string | null>;
 }
 
 function initializeChatAndChecks({
@@ -223,6 +410,7 @@ function initializeChatAndChecks({
   model,
   isTemporaryChat,
   enableDetailedTiming = false,
+  projectIdPromise,
 }: ChatInitializationParams): {
   criticalChecksPromise: Promise<CriticalChecksResult>;
   chatInitializationPromise: Promise<{ isNewChat: boolean; titlePromise: Promise<string> | null }>;
@@ -462,6 +650,7 @@ function initializeChatAndChecks({
         }
 
         if (!existingChat) {
+          const projectId = projectIdPromise ? await projectIdPromise.catch(() => null) : null;
           // New chat: save chat + stream ID in one CTE query (single DB round-trip)
           await saveNewChatWithStream({
             chatId: id,
@@ -469,6 +658,7 @@ function initializeChatAndChecks({
             title: 'New Chat',
             visibility: selectedVisibilityType,
             streamId,
+            projectId,
           });
           // Fire off title generation without blocking chat creation
           const titlePromise = import('@/lib/search/chat-title')
@@ -529,6 +719,8 @@ export async function POST(req: Request) {
     isAutoRouted,
     autoRouterEnabled,
     autoRouterConfig,
+    projectId: requestProjectId,
+    councilModels,
   } = await req.json();
   const reasoningEffort = normalizeReasoningEffortPreference(rawReasoningEffort);
   recordTiming('parse_request_body', opStart);
@@ -583,6 +775,28 @@ export async function POST(req: Request) {
     isTemporaryChat || incomingMessages.length > 1
       ? Promise.resolve<ChatMessage[]>([])
       : lightweightUserPromise.then((user) => (user ? getMessagesByChatId({ id }) : []));
+  // Project context: the chat's stored project wins; for new chats the client
+  // sends the project id. Ownership is enforced by the userId-scoped lookup.
+  const projectContextPromise: Promise<{
+    project: { id: string; name: string; description: string | null; instructions: string | null };
+    files: Array<{ fileName: string; url: string; mediaType: string | null }>;
+  } | null> = isTemporaryChat
+    ? Promise.resolve(null)
+    : (async () => {
+        const user = await lightweightUserPromise;
+        if (!user) return null;
+        const existingChat = await chatQueryPromise.catch(() => null);
+        const effectiveProjectId: string | null =
+          existingChat?.projectId ??
+          (typeof requestProjectId === 'string' && requestProjectId.trim() ? requestProjectId.trim() : null);
+        if (!effectiveProjectId) return null;
+        const project = await getProjectById({ id: effectiveProjectId, userId: user.userId }).catch(() => null);
+        if (!project) return null;
+        const files = await getProjectFiles({ projectId: project.id }).catch(() => []);
+        return { project, files };
+      })();
+  // Only a project the user actually owns may be attached to a new chat.
+  const verifiedProjectIdPromise = projectContextPromise.then((ctx) => ctx?.project.id ?? null);
   const isDev = process.env.NODE_ENV === 'development';
   const rateLimitPromise = lightweightUserPromise.then((user) => {
     if (user || isDev) return null;
@@ -615,7 +829,10 @@ export async function POST(req: Request) {
   // Start full user fetch immediately (doesn't block early exits)
   const isProUser = lightweightUser?.isProUser ?? false;
   const isMaxUser = lightweightUser?.isMaxUser ?? false;
-  const shouldUseXaiMultiAgent = group === 'multi-agent' && isProUser;
+  // Model Council replaced the old xAI multi-agent mode. The grok multi-agent
+  // model itself can still be selected directly in the model picker.
+  const shouldUseXaiMultiAgent = false;
+  const isCouncilRequest = group === 'council' && Array.isArray(councilModels) && councilModels.length > 0;
   opStart = Date.now();
   const fullUserPromise = lightweightUser ? getCurrentUser() : Promise.resolve(null);
   recordTiming('create_full_user_promise', opStart);
@@ -695,6 +912,7 @@ export async function POST(req: Request) {
     model,
     isTemporaryChat: Boolean(isTemporaryChat),
     enableDetailedTiming: shouldLogTimings,
+    projectIdPromise: verifiedProjectIdPromise,
   });
   recordTiming('initialize_chat_and_checks', opStart);
 
@@ -702,30 +920,40 @@ export async function POST(req: Request) {
 
   // Wait for critical checks, config, and chat initialization in parallel
   // Chat initialization is critical: for new chats it must complete before streaming (FK constraint)
-  const { criticalResult, config, customInstructionsResult, chatInitResult, userPreferencesResult, persistedMessages } =
-    await all(
-      {
-        async criticalResult() {
-          return criticalChecksPromise;
-        },
-        async config() {
-          return configPromise;
-        },
-        async customInstructionsResult() {
-          return customInstructionsPromise;
-        },
-        async chatInitResult() {
-          return chatInitializationPromise; // Must complete before streaming (especially for new chats)
-        },
-        async userPreferencesResult() {
-          return userPreferencesPromise;
-        },
-        async persistedMessages() {
-          return persistedMessagesPromise;
-        },
+  const {
+    criticalResult,
+    config,
+    customInstructionsResult,
+    chatInitResult,
+    userPreferencesResult,
+    persistedMessages,
+    projectContext,
+  } = await all(
+    {
+      async criticalResult() {
+        return criticalChecksPromise;
       },
-      getBetterAllOptions(),
-    );
+      async config() {
+        return configPromise;
+      },
+      async customInstructionsResult() {
+        return customInstructionsPromise;
+      },
+      async chatInitResult() {
+        return chatInitializationPromise; // Must complete before streaming (especially for new chats)
+      },
+      async userPreferencesResult() {
+        return userPreferencesPromise;
+      },
+      async persistedMessages() {
+        return persistedMessagesPromise;
+      },
+      async projectContext() {
+        return projectContextPromise;
+      },
+    },
+    getBetterAllOptions(),
+  );
   const { tools: activeTools, instructions } = config;
   recordTiming('await_parallel_setup', opStart);
 
@@ -848,6 +1076,18 @@ export async function POST(req: Request) {
     }
   }
 
+  // Project files are part of every chat in the project: searchable via
+  // file_query_search alongside files attached to messages.
+  if (projectContext) {
+    for (const file of projectContext.files) {
+      const mediaType = inferDocumentMediaType(file.mediaType, file.fileName) || '';
+      if (documentMimeTypes.includes(mediaType) && file.url && !seenUrls.has(file.url)) {
+        seenUrls.add(file.url);
+        contextFiles.push({ url: file.url, contentType: mediaType, name: file.fileName });
+      }
+    }
+  }
+
   // Process messages to remove document file parts from model input
   let processedMessages = prunedMessages.map((msg: any) => {
     if (msg.role === 'user' && Array.isArray(msg.content)) {
@@ -941,6 +1181,17 @@ export async function POST(req: Request) {
     }
   }
 
+  // The UI exposes reasoning effort while "Auto" is selected, so honor that by
+  // switching the default auto route to its reasoning-capable sibling when the
+  // request explicitly asks for extra thinking.
+  if (
+    requestedModel === 'scira-auto' &&
+    reasoningEffort !== 'auto' &&
+    (model === 'scira-auto' || model === 'scira-default')
+  ) {
+    model = 'scira-grok4.1-fast-thinking';
+  }
+
   const abortController = new AbortController();
   let finalUsageMetadata: {
     completionTime: number | null;
@@ -956,6 +1207,72 @@ export async function POST(req: Request) {
 
   const stream = createUIMessageStream<ChatMessage>({
     execute: async ({ writer: dataStream }) => {
+      // ─── Model Council ────────────────────────────────────────────────
+      // Runs the selected models in parallel with web search, then streams a
+      // structured synthesis. Bypasses the regular single-model flow.
+      if (isCouncilRequest) {
+        if (chatInitResult.isNewChat && chatInitResult.titlePromise) {
+          chatInitResult.titlePromise.then((chatTitle) => {
+            updateChatTitleById({ chatId: id, title: chatTitle }).catch(console.error);
+            try {
+              dataStream.write({ type: 'data-chat_title', data: { title: chatTitle }, transient: true });
+            } catch {
+              // stream may already be closed
+            }
+          });
+        }
+
+        const { runModelCouncil, toCouncilMembers } = await import('@/lib/search/council');
+        const members = toCouncilMembers(
+          (councilModels as Array<{ model?: unknown; reasoning?: unknown; label?: unknown }>)
+            .filter((choice) => typeof choice?.model === 'string' && choice.model)
+            .map((choice) => ({
+              model: String(choice.model),
+              reasoning: Boolean(choice.reasoning),
+              label: typeof choice.label === 'string' ? choice.label : undefined,
+            })) as any,
+        );
+
+        let question = '';
+        for (const part of (requestLastUserMessage?.parts as Array<{ type: string; text?: string }>) ?? []) {
+          if (part.type === 'text' && part.text) question = part.text;
+        }
+
+        const councilStartedAt = Date.now();
+        const councilMetadata = {
+          createdAt: new Date().toISOString(),
+          model: `council:${members.map((member) => member.model).join(',')}`,
+          completionTime: null,
+          inputTokens: null,
+          outputTokens: null,
+          totalTokens: null,
+        };
+        dataStream.write({ type: 'start', messageMetadata: councilMetadata });
+        try {
+          await runModelCouncil({
+            writer: dataStream,
+            members,
+            modelMessages: processedMessages,
+            question,
+            userProviderKeys,
+            searchProvider: searchProvider === 'exa' || searchProvider === 'parallel' ? searchProvider : 'firecrawl',
+            judgeModel:
+              typeof userPreferencesResult?.preferences?.['scira-judge-model'] === 'string'
+                ? userPreferencesResult.preferences['scira-judge-model']
+                : undefined,
+          });
+        } finally {
+          dataStream.write({
+            type: 'finish',
+            messageMetadata: {
+              ...councilMetadata,
+              completionTime: (Date.now() - councilStartedAt) / 1000,
+            },
+          });
+        }
+        return;
+      }
+
       let mcpDynamicTools: Record<string, any> = {};
       let closeMcpTools = async () => {};
       let mcpToolsClosed = false;
@@ -1094,41 +1411,109 @@ export async function POST(req: Request) {
       // Stream chat title for new chats so client can update immediately
       if (chatInitResult.isNewChat && chatInitResult.titlePromise) {
         chatInitResult.titlePromise.then((chatTitle) => {
-          dataStream.write({
-            type: 'data-chat_title',
-            data: { title: chatTitle },
-            transient: true,
-          });
-          // Update the placeholder title in the DB
+          // Persist first so late title generation is not lost if the client stream already closed.
           updateChatTitleById({ chatId: id, title: chatTitle }).catch(console.error);
+          try {
+            dataStream.write({
+              type: 'data-chat_title',
+              data: { title: chatTitle },
+              transient: true,
+            });
+          } catch (error) {
+            console.warn('Failed to stream chat title to client after persistence:', error);
+          }
         });
       }
 
       const reasoningOverrideEnabled = reasoningEffort !== 'auto';
-      const openAIReasoningEffort = reasoningOverrideEnabled ? toOpenAIReasoningEffort(reasoningEffort) : null;
-      const qualitativeReasoningEffort =
-        reasoningEffort !== 'auto' && reasoningEffort !== 'off' ? toQualitativeReasoningEffort(reasoningEffort) : null;
+      const openAIReasoningEffort = reasoningOverrideEnabled ? toOpenAIReasoningEffortForModel(model, reasoningEffort) : null;
+      const normalizedModel = normalizeModelId(model);
+      const modelProvider = getModelProvider(model);
+      const isOpenAIReasoningModel = modelProvider === 'openai' && hasReasoningSupport(model);
+      const isOpenAIPriorityModel =
+        normalizedModel.startsWith('gpt-5.4') || model === 'scira-gpt-5.4-thinking' || model === 'scira-gpt-5.4-thinking-xhigh';
+      const isOpenAICacheableModel =
+        isLatestOpenAIFamily(model) ||
+        normalizedModel === 'gpt-5' ||
+        normalizedModel === 'gpt5' ||
+        isOpenAICodexFamily(model) ||
+        model === 'scira-gpt-4.1';
+      const isOpenAIMediumVerbosityModel =
+        normalizedModel === 'o3' ||
+        normalizedModel === 'o4-mini' ||
+        isOpenAICodexFamily(model) ||
+        normalizedModel === 'gpt-4.1' ||
+        normalizedModel === 'gpt-4.1-mini' ||
+        normalizedModel === 'gpt-4.1-nano';
+      const isGemini2_5ThinkingModel =
+        model === 'scira-google-think' ||
+        model === 'scira-google-pro-think' ||
+        normalizedModel.startsWith('gemini-2.5-pro') ||
+        normalizedModel.startsWith('gemini-2.5-flash');
+      const isGemini3ThinkingModel =
+        model === 'scira-gemini-3-flash-think' ||
+        model === 'scira-gemini-3.1-pro' ||
+        model === 'scira-gemini-3.1-flash-lite-think' ||
+        normalizedModel.startsWith('gemini-3-flash') ||
+        normalizedModel.startsWith('gemini-3.1-pro') ||
+        normalizedModel.startsWith('gemini-3.1-flash-lite') ||
+        normalizedModel.startsWith('gemini-3.5-flash');
+      const isAnthropicLegacyThinkingModel =
+        model === 'scira-anthropic-think' || model === 'scira-anthropic-opus-think';
+      const isAnthropic46AdaptiveModel =
+        model === 'scira-anthropic-sonnet-4.6-think' ||
+        model === 'scira-anthropic-opus-4.6-think' ||
+        normalizedModel.startsWith('claude-sonnet-4.6') ||
+        normalizedModel.startsWith('claude-opus-4.6');
+      const isAnthropicLatestAdaptiveModel =
+        normalizedModel.startsWith('claude-sonnet-5') ||
+        normalizedModel.startsWith('claude-opus-4.7') ||
+        normalizedModel.startsWith('claude-opus-4.8') ||
+        normalizedModel.startsWith('claude-fable-5') ||
+        normalizedModel.startsWith('claude-mythos-5');
+      const isMistralReasoningModel =
+        model === 'scira-mistral-small-think' ||
+        normalizedModel.startsWith('mistral-small-latest') ||
+        normalizedModel.startsWith('mistral-medium-3-5');
+      const threeLevelReasoningEffort =
+        reasoningEffort !== 'auto' && reasoningEffort !== 'off' ? toThreeLevelReasoningEffort(reasoningEffort) : null;
+      const anthropicReasoningEffort =
+        reasoningEffort !== 'auto' && reasoningEffort !== 'off' ? toAnthropicEffortForModel(model, reasoningEffort) : null;
+      const isXaiMultiAgentReasoningModel = shouldUseXaiMultiAgent || normalizedModel.startsWith('grok-4.20-multi-agent');
       const xaiReasoningEffort =
-        reasoningEffort === 'auto' ? null : reasoningEffort === 'off' ? 'low' : qualitativeReasoningEffort;
+        reasoningEffort === 'auto'
+          ? null
+          : reasoningEffort === 'off'
+            ? isXaiMultiAgentReasoningModel
+              ? 'low'
+              : 'none'
+            : reasoningEffort === 'minimal'
+              ? 'low'
+              : reasoningEffort === 'xhigh' || reasoningEffort === 'max'
+                ? isXaiMultiAgentReasoningModel
+                  ? 'xhigh'
+                  : 'high'
+                : threeLevelReasoningEffort;
       const anthropicBudgetTokens = reasoningOverrideEnabled
-        ? toBudget(reasoningEffort, { low: 1024, medium: 4000, high: 8000 })
+        ? toBudget(reasoningEffort, { low: 1024, medium: 4000, high: 8000, max: 16000 })
         : null;
-      const googleThinkingBudget = reasoningOverrideEnabled
-        ? toBudget(reasoningEffort, { low: 128, medium: 400, high: 1024 })
-        : null;
+      const googleThinkingBudget = getGemini2_5ThinkingBudget(model, reasoningEffort);
+      const gemini3ThinkingConfig = getGemini3ThinkingConfig(model, reasoningEffort);
       const cohereThinkingBudget = reasoningOverrideEnabled
-        ? toBudget(reasoningEffort, { low: 256, medium: 1000, high: 2000 })
+        ? toBudget(reasoningEffort, { low: 256, medium: 1000, high: 2000, xhigh: 3000, max: 4000 })
         : null;
       const supportsAdjustableXaiReasoning =
         model === 'scira-grok4.1-fast-thinking' ||
         model === 'scira-grok-4-fast-think' ||
-        model === 'scira-grok-4.20-experimental-beta-0304-thinking';
+        model === 'scira-grok-4.20-experimental-beta-0304-thinking' ||
+        normalizedModel.startsWith('grok-4.3') ||
+        normalizedModel.startsWith('grok-4.20-multi-agent');
 
       const result = streamText({
         model: shouldUseXaiMultiAgent ? xai.responses('grok-4.20-multi-agent') : resolveLanguageModel(model, userProviderKeys),
         messages: processedMessages,
         ...getModelParameters(shouldUseXaiMultiAgent ? 'grok-4.20-multi-agent' : model),
-        stopWhen: stepCountIs(shouldUseXaiMultiAgent ? 5 : group === 'mcp' ? 50 : 5),
+        stopWhen: stepCountIs(shouldUseXaiMultiAgent ? 5 : group === 'mcp' || group === 'chat' ? 50 : 5),
         ...(shouldUseXaiMultiAgent
           ? {}
           : model === 'scira-default' ||
@@ -1149,6 +1534,20 @@ export async function POST(req: Request) {
           (customInstructions && (isCustomInstructionsEnabled ?? true)
             ? `\n\nThe user's custom instructions are as follows and YOU MUST FOLLOW THEM AT ALL COSTS: ${customInstructions?.content}`
             : '\n') +
+          (projectContext
+            ? `\n\nThis chat belongs to the user's project "${projectContext.project.name}".` +
+              (projectContext.project.description
+                ? `\nProject description: ${projectContext.project.description}`
+                : '') +
+              (projectContext.project.instructions
+                ? `\nProject instructions — follow them for every response in this project:\n${projectContext.project.instructions}`
+                : '') +
+              (projectContext.files.length > 0
+                ? `\nProject files (searchable with the file_query_search tool): ${projectContext.files
+                    .map((file) => file.fileName)
+                    .join(', ')}`
+                : '')
+            : '') +
           (latitude && longitude && userPreferencesResult?.preferences?.['scira-location-metadata-enabled'] === true
             ? `\n\nThe user's location is ${latitude}, ${longitude}.`
             : '') +
@@ -1238,115 +1637,47 @@ export async function POST(req: Request) {
                   parallelToolCalls: false,
                 }
               : {}),
-            ...((model === 'scira-gpt5' ||
-            model === 'scira-gpt5-mini' ||
-            model === 'scira-o3' ||
-            model === 'scira-gpt5-nano' ||
-            model === 'scira-gpt5-codex' ||
-            model === 'scira-gpt5-medium' ||
-            model === 'scira-o4-mini' ||
+            ...((isOpenAIReasoningModel ||
             model === 'scira-gpt-4.1' ||
             model === 'scira-gpt-4.1-mini' ||
-            model === 'scira-gpt-4.1-nano' ||
-            model === 'scira-gpt-5.1' ||
-            model === 'scira-gpt-5.1-thinking' ||
-            model === 'scira-gpt-5.1-codex' ||
-            model === 'scira-gpt-5.1-codex-mini' ||
-            model === 'scira-gpt-5.1-codex-max' ||
-            model === 'scira-gpt-5.2' ||
-            model === 'scira-gpt-5.4' ||
-            model === 'scira-gpt-5.4-mini' ||
-            model === 'scira-gpt-5.4-nano' ||
-            model === 'scira-gpt-5.4-thinking' ||
-            model === 'scira-gpt-5.4-thinking-xhigh' ||
-            model === 'scira-gpt-5.2-thinking' ||
-            model === 'scira-gpt-5.2-thinking-xhigh' ||
-            model === 'scira-gpt-5.2-codex' ||
-            model === 'scira-gpt-5.3-codex'
+            model === 'scira-gpt-4.1-nano'
               ? {
-                  reasoningEffort:
-                    openAIReasoningEffort ??
-                    (model === 'scira-gpt5-nano' || model === 'scira-gpt5' || model === 'scira-gpt5-mini'
-                      ? 'minimal'
-                      : model === 'scira-gpt-5.2-thinking-xhigh' || model === 'scira-gpt-5.4-thinking-xhigh'
-                        ? 'xhigh'
-                        : model === 'scira-gpt-5.1' ||
-                            model === 'scira-gpt-5.2' ||
-                            model === 'scira-gpt-5.4' ||
-                            model === 'scira-gpt-5.4-mini' ||
-                            model === 'scira-gpt-5.4-nano'
-                          ? 'none'
-                          : 'medium'),
+                  ...(openAIReasoningEffort
+                    ? {
+                        reasoningEffort: openAIReasoningEffort,
+                      }
+                    : model === 'scira-gpt-5.2-thinking-xhigh' || model === 'scira-gpt-5.4-thinking-xhigh'
+                      ? {
+                          reasoningEffort: 'xhigh',
+                        }
+                      : model === 'scira-gpt-5.1-thinking' ||
+                          model === 'scira-gpt-5.2-thinking' ||
+                          model === 'scira-gpt-5.4-thinking'
+                        ? {
+                            reasoningEffort: 'medium',
+                          }
+                        : {}),
                   parallelToolCalls:
                     model === 'scira-gpt-5.2-thinking-xhigh' || model === 'scira-gpt-5.4-thinking-xhigh' ? true : false,
                   reasoningSummary: 'detailed',
                   promptCacheKey: 'scira-oai',
-                  ...(model === 'scira-gpt-5.1' ||
-                  model === 'scira-gpt-5.4' ||
-                  model === 'scira-gpt-5.4-mini' ||
-                  model === 'scira-gpt-5.4-nano' ||
-                  model === 'scira-gpt-5.4-thinking' ||
-                  model === 'scira-gpt-5.2' ||
-                  model === 'scira-gpt-5.2-thinking' ||
-                  model === 'scira-gpt-5.2-codex' ||
-                  model === 'scira-gpt-5.3-codex' ||
-                  model === 'scira-gpt-5.1-codex' ||
-                  model === 'scira-gpt-5.1-codex-mini' ||
-                  model === 'scira-gpt-5.1-codex-max' ||
-                  model === 'scira-gpt5' ||
-                  model === 'scira-gpt5-codex' ||
-                  model === 'scira-gpt4.1'
+                  ...(isOpenAICacheableModel
                     ? {
                         promptCacheRetention: '24h',
                       }
                     : {}),
                   store: false,
-                  ...(model === 'scira-gpt-5.4' ||
-                  model === 'scira-gpt-5.4-mini' ||
-                  model === 'scira-gpt-5.4-nano' ||
-                  model === 'scira-gpt-5.4-thinking' ||
-                  model === 'scira-gpt-5.4-thinking-xhigh'
+                  ...(isOpenAIPriorityModel
                     ? {
                         serviceTier: 'priority',
                       }
                     : {}),
-                  // only for reasoning models
-                  ...(model === 'scira-gpt-5.1' ||
-                  model === 'scira-gpt-5.1-codex' ||
-                  model === 'scira-gpt-5.1-codex-mini' ||
-                  model === 'scira-gpt5' ||
-                  model === 'scira-gpt5-codex' ||
-                  model === 'scira-gpt-5.1-thinking' ||
-                  model === 'scira-gpt5-nano' ||
-                  model === 'scira-gpt5-mini' ||
-                  model === 'scira-gpt-5.4' ||
-                  model === 'scira-gpt-5.4-mini' ||
-                  model === 'scira-gpt-5.4-nano' ||
-                  model === 'scira-gpt-5.4-thinking' ||
-                  model === 'scira-gpt-5.4-thinking-xhigh' ||
-                  model === 'scira-gpt-5.1-codex-max' ||
-                  model === 'scira-gpt-5.2' ||
-                  model === 'scira-gpt-5.2-thinking' ||
-                  model === 'scira-gpt-5.2-codex' ||
-                  model === 'scira-gpt-5.3-codex'
+                  ...(isOpenAIReasoningModel
                     ? {
                         include: ['reasoning.encrypted_content'],
                       }
                     : {}),
-                  textVerbosity:
-                    model === 'scira-o3' ||
-                    model === 'scira-gpt5-codex' ||
-                    model === 'scira-gpt-5.1-codex' ||
-                    model === 'scira-gpt-5.1-codex-mini' ||
-                    model === 'scira-gpt-5.1-codex-max' ||
-                    model === 'scira-gpt-5.2-codex' ||
-                    model === 'scira-gpt-5.3-codex' ||
-                    model === 'scira-o4-mini' ||
-                    model === 'scira-gpt-4.1' ||
-                    model === 'scira-gpt-4.1-mini' ||
-                    model === 'scira-gpt-4.1-nano'
-                      ? 'medium'
-                      : 'high',
+                  textVerbosity: isOpenAIMediumVerbosityModel ? 'medium' : 'high',
                 }
               : {}) satisfies OpenAIResponsesProviderOptions),
           },
@@ -1371,7 +1702,7 @@ export async function POST(req: Request) {
           } satisfies GroqProviderOptions,
           xai: shouldUseXaiMultiAgent
             ? {
-                reasoningEffort: xaiReasoningEffort ?? 'high',
+                ...(xaiReasoningEffort ? { reasoningEffort: xaiReasoningEffort } : {}),
                 parallel_function_calling: true,
                 parallel_tool_calls: true,
                 parallelToolCalls: true,
@@ -1412,7 +1743,7 @@ export async function POST(req: Request) {
               : {}),
           },
           anthropic: {
-            ...(model === 'scira-anthropic-think' || model === 'scira-anthropic-opus-think'
+            ...(isAnthropicLegacyThinkingModel
               ? {
                   sendReasoning: anthropicBudgetTokens !== 0,
                   thinking: {
@@ -1421,50 +1752,44 @@ export async function POST(req: Request) {
                   },
                 }
               : {}),
-            ...(model === 'scira-anthropic-sonnet-4.6-think' || model === 'scira-anthropic-opus-4.6-think'
+            ...(isAnthropic46AdaptiveModel || isAnthropicLatestAdaptiveModel
               ? {
                   sendReasoning: anthropicBudgetTokens !== 0,
                   thinking: {
                     type: anthropicBudgetTokens === 0 ? ('disabled' as const) : ('adaptive' as const),
                   },
-                  effort: qualitativeReasoningEffort ?? ('medium' as const),
+                  ...(anthropicReasoningEffort ? { effort: anthropicReasoningEffort } : {}),
                 }
               : {}),
             disableParallelToolUse: true,
           } satisfies AnthropicProviderOptions,
           google: {
-            ...(model === 'scira-google-think' || model === 'scira-google-pro-think'
-              ? {
-                  thinkingConfig: {
-                    thinkingBudget: googleThinkingBudget ?? 400,
-                    includeThoughts: (googleThinkingBudget ?? 400) > 0,
-                  },
-                }
+            ...(isGemini2_5ThinkingModel
+              ? googleThinkingBudget !== null
+                ? {
+                    thinkingConfig: {
+                      thinkingBudget: googleThinkingBudget,
+                      includeThoughts: googleThinkingBudget > 0,
+                    },
+                  }
+                : {}
               : {}),
-            ...(model === 'scira-gemini-3-flash-think' ||
-            model === 'scira-gemini-3.1-pro' ||
-            model === 'scira-gemini-3.1-flash-lite-think'
-              ? {
-                  thinkingConfig: {
-                    thinkingLevel:
-                      qualitativeReasoningEffort ?? 'medium',
-                    includeThoughts: openAIReasoningEffort !== 'none',
-                  },
-                }
+            ...(isGemini3ThinkingModel
+              ? gemini3ThinkingConfig
+                ? {
+                    thinkingConfig: gemini3ThinkingConfig,
+                  }
+                : {}
               : {}),
             threshold: 'OFF',
           } satisfies GoogleGenerativeAIProviderOptions,
           vertex: {
-            ...(model === 'scira-gemini-3-flash-think' ||
-            model === 'scira-gemini-3.1-pro' ||
-            model === 'scira-gemini-3.1-flash-lite-think'
-              ? {
-                  thinkingConfig: {
-                    thinkingLevel:
-                      qualitativeReasoningEffort ?? 'medium',
-                    includeThoughts: openAIReasoningEffort !== 'none',
-                  },
-                }
+            ...(isGemini3ThinkingModel
+              ? gemini3ThinkingConfig
+                ? {
+                    thinkingConfig: gemini3ThinkingConfig,
+                  }
+                : {}
               : {}),
             threshold: 'OFF',
           } satisfies GoogleLanguageModelOptions,
@@ -1539,16 +1864,25 @@ export async function POST(req: Request) {
               : {}),
           },
           mistral: {
-            ...(model === 'scira-mistral-small-think'
-              ? {
-                  reasoning_effort: reasoningEffort === 'auto' ? 'high' : qualitativeReasoningEffort ?? 'low',
-                }
+            ...(isMistralReasoningModel
+              ? reasoningEffort === 'auto'
+                ? {}
+                : {
+                    reasoning_effort: reasoningEffort === 'off' ? 'none' : 'high',
+                  }
               : {}),
           },
           inception: {
             ...(model === 'scira-mercury-2'
               ? {
-                  reasoning_effort: reasoningEffort === 'auto' ? 'high' : qualitativeReasoningEffort ?? 'low',
+                  reasoning_effort:
+                    reasoningEffort === 'auto'
+                      ? 'high'
+                      : reasoningEffort === 'off'
+                        ? 'low'
+                        : reasoningEffort === 'xhigh' || reasoningEffort === 'max'
+                          ? 'high'
+                          : threeLevelReasoningEffort ?? 'low',
                   reasoning_summary: true,
                   reasoning_summary_wait: true,
                 }
@@ -1631,8 +1965,8 @@ export async function POST(req: Request) {
           const latestStepHasToolRoundTrip =
             Boolean(latestStep) && latestStep.toolCalls.length > 0 && latestStep.toolResults.length > 0;
 
-          // MCP mode and xAI multi-agent mode: keep tools available across steps.
-          if (group === 'mcp' || shouldUseXaiMultiAgent) {
+          // MCP, chat, and xAI multi-agent modes: keep tools available across steps.
+          if (group === 'mcp' || group === 'chat' || shouldUseXaiMultiAgent) {
             return shouldUseXaiMultiAgent
               ? {
                   toolChoice: 'auto' as const,

@@ -38,6 +38,54 @@ export function normalizeError(err: unknown): string {
   return 'Something went wrong. Please try again.';
 }
 
+const IMAGE_MIMES = ['image/jpeg', 'image/png', 'image/gif'] as const;
+const IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.gif'] as const;
+
+const FILE_TYPES = {
+  image: { mimes: IMAGE_MIMES, exts: IMAGE_EXTENSIONS },
+  pdf: { mimes: ['application/pdf'], exts: ['.pdf'] },
+  csv: { mimes: ['text/csv'], exts: ['.csv'] },
+  docx: { mimes: ['application/vnd.openxmlformats-officedocument.wordprocessingml.document'], exts: ['.docx'] },
+  xlsx: {
+    mimes: ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'application/vnd.ms-excel'],
+    exts: ['.xlsx', '.xls'],
+  },
+} as const;
+
+export type DetectedFileType = keyof typeof FILE_TYPES;
+
+export function detectFileType(mediaType: string | null | undefined, filename: string): DetectedFileType | 'unknown' {
+  const mt = (mediaType ?? '').toLowerCase();
+  const name = filename.toLowerCase();
+
+  for (const [type, { mimes, exts }] of Object.entries(FILE_TYPES) as [
+    DetectedFileType,
+    { mimes: readonly string[]; exts: readonly string[] },
+  ][]) {
+    if (mimes.some((mime) => mt === mime) || exts.some((ext) => name.endsWith(ext))) return type;
+  }
+
+  return 'unknown';
+}
+
+export function inferDocumentMediaType(mediaType: string | null | undefined, filename: string): string | null {
+  const detected = detectFileType(mediaType, filename);
+  switch (detected) {
+    case 'pdf':
+      return 'application/pdf';
+    case 'csv':
+      return 'text/csv';
+    case 'docx':
+      return 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    case 'xlsx':
+      return filename.toLowerCase().endsWith('.xls')
+        ? 'application/vnd.ms-excel'
+        : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    default:
+      return mediaType?.trim() || null;
+  }
+}
+
 export type SearchGroupId =
   | 'web'
   | 'x'
@@ -54,7 +102,7 @@ export type SearchGroupId =
   | 'code'
   | 'connectors'
   | 'mcp'
-  | 'multi-agent'
+  | 'council'
   | 'prediction'
   | 'canvas';
 
@@ -77,17 +125,17 @@ export function getWebSearchDescription(provider: SearchProvider = 'exa'): strin
 export function getSearchGroups(searchProvider: SearchProvider = 'exa') {
   return [
     {
-      id: 'web' as const,
-      name: 'Web',
-      description: getWebSearchDescription(searchProvider),
-      icon: GlobalSearchIcon,
+      id: 'chat' as const,
+      name: 'Chat',
+      description: 'Chat with the model, searches the web when needed',
+      icon: ChattingIcon,
       show: true,
     },
     {
-      id: 'chat' as const,
-      name: 'Chat',
-      description: 'Talk to the model directly.',
-      icon: ChattingIcon,
+      id: 'web' as const,
+      name: 'Search',
+      description: `Always searches the web, powered by ${searchProviderInfo[searchProvider]}`,
+      icon: GlobalSearchIcon,
       show: true,
     },
     {
@@ -123,13 +171,12 @@ export function getSearchGroups(searchProvider: SearchProvider = 'exa') {
       requirePro: true,
     },
     {
-      id: 'multi-agent' as const,
-      name: 'Multi-agent',
-      description: 'High-agency research with xAI web and X search plus grouped sources',
+      id: 'council' as const,
+      name: 'Model Council',
+      description: 'Compare responses from multiple AI models',
       icon: AgentNetworkIcon,
       show: true,
       requireAuth: true,
-      requirePro: true,
     },
     {
       id: 'code' as const,
@@ -147,7 +194,7 @@ export function getSearchGroups(searchProvider: SearchProvider = 'exa') {
     },
     {
       id: 'extreme' as const,
-      name: 'Extreme',
+      name: 'Research Agent',
       description: 'Deep research with multiple sources and analysis',
       icon: AtomicPowerIcon,
       show: true,

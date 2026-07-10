@@ -135,6 +135,7 @@ export default async function Page(props: { params: Promise<{ id: string }> }) {
       primaryFallback: async function () {
         const { chat, messages } = await this.$.chatBundle;
         if (chat && messages.length > 0) return null;
+        if (chat) return getChatWithMessagesFromPrimary({ id });
         return getChatWithMessagesFromPrimaryWithBackoff(id);
       },
     },

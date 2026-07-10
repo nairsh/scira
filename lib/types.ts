@@ -145,6 +145,71 @@ export type DataExtremeSearchPart = {
       };
 };
 
+// ─── Model Council ───────────────────────────────────────────────────────────
+
+/** A model selected for a council run, with an optional per-model reasoning toggle. */
+export interface CouncilModelChoice {
+  model: string;
+  reasoning?: boolean;
+  label?: string;
+}
+
+export interface CouncilSynthesis {
+  agreements: Array<{
+    finding: string;
+    /** memberIds that support this finding. */
+    members: string[];
+    evidence: string;
+  }>;
+  disagreements: Array<{
+    topic: string;
+    positions: Array<{ memberId: string; summary: string }>;
+    whyTheyDiffer: string;
+  }>;
+  uniqueFindings: Array<{
+    memberId: string;
+    finding: string;
+    whyItMatters: string;
+  }>;
+  highConfidence: string;
+  totalSources: number;
+}
+
+export type DataCouncilPart = {
+  type: 'data-council';
+  data:
+    | {
+        kind: 'member_status';
+        memberId: string;
+        model: string;
+        label: string;
+        reasoning?: boolean;
+        status: 'running' | 'completed' | 'error';
+        statusText?: string;
+        steps?: number;
+        sourceCount?: number;
+        error?: string;
+      }
+    | {
+        kind: 'member_response';
+        memberId: string;
+        model: string;
+        label: string;
+        reasoning?: boolean;
+        text: string;
+        sourceCount: number;
+      }
+    | {
+        kind: 'synthesis_status';
+        status: 'running' | 'completed' | 'error';
+        error?: string;
+      }
+    | {
+        kind: 'synthesis';
+        synthesis: CouncilSynthesis;
+      };
+};
+
 export const messageMetadataSchema = z.object({
   createdAt: z.string(),
   model: z.string(),
@@ -427,6 +492,7 @@ export type CustomUIDataTypes = {
   };
   mcp_elicitation_done: { elicitationId: string };
   build_search: DataBuildSearchPart['data'];
+  council: DataCouncilPart['data'];
 };
 
 export type ChatMessage = UIMessage<MessageMetadata, CustomUIDataTypes, ChatTools>;

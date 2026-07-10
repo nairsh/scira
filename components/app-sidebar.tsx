@@ -1,8 +1,7 @@
 'use client';
 
-import React, { memo, useMemo, Suspense } from 'react';
+import React, { memo, useMemo } from 'react';
 import Link from 'next/link';
-import { SidebarSettingsNav } from '@/components/settings/settings-nav';
 import { usePathname, useRouter } from 'next/navigation';
 import {
   PlusIcon,
@@ -38,6 +37,7 @@ import {
   LogOut,
   Pin,
   PinOff,
+  Folder as FolderIcon,
 } from 'lucide-react';
 import {
   DropdownMenu,
@@ -684,11 +684,6 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
             </SidebarMenuButton>
           </SidebarMenuItem>
 
-          {/* Settings sections — shown in place of a page-local second sidebar */}
-          <Suspense fallback={null}>
-            <SidebarSettingsNav showAccountSections={Boolean(user)} onNavigate={closeMobileSidebar} />
-          </Suspense>
-
           {user && (
             <SidebarMenuItem>
               <SidebarMenuButton
@@ -708,6 +703,31 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
                 >
                   <HugeiconsIcon icon={FolderLibraryIcon} size={18} />
                   <span className="group-data-[collapsible=icon]:hidden">Search Library</span>
+                </Link>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          )}
+
+          {/* Projects */}
+          {user && (
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                asChild
+                tooltip="Projects"
+                className={cn(
+                  'hover:bg-primary/10 transition-all duration-200',
+                  pathname === '/projects' || pathname?.startsWith('/projects/')
+                    ? 'bg-primary/15 text-foreground font-medium'
+                    : '',
+                )}
+              >
+                <Link
+                  href="/projects"
+                  onClick={closeMobileSidebar}
+                  className="flex items-center gap-2 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:w-full"
+                >
+                  <FolderIcon className="size-[18px]" />
+                  <span className="group-data-[collapsible=icon]:hidden">Projects</span>
                 </Link>
               </SidebarMenuButton>
             </SidebarMenuItem>

@@ -594,7 +594,7 @@ class ExaSearchStrategy implements SearchStrategy {
 
 // Search provider factory
 const WEB_SEARCH_PROVIDERS = ['exa', 'parallel', 'firecrawl'] as const;
-type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
+export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
 
 const normalizeWebSearchProvider = (provider: string): WebSearchProvider => {
   if (provider === 'parallel' || provider === 'firecrawl' || provider === 'exa') {

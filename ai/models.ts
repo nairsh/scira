@@ -32,7 +32,36 @@ export type ModelProvider =
   | 'stepfun'
   | 'sarvam'
   | 'inception'
-  | 'nvidia';
+  | 'nvidia'
+  | 'custom';
+
+/**
+ * Custom (OpenAI-compatible / LiteLLM) provider models are addressed as
+ * `custom:<underlying-id>`. The prefix routes the request to the user's custom
+ * endpoint while the underlying id is used to map the model to a known
+ * provider (logo, reasoning support, effort levels).
+ */
+export const CUSTOM_MODEL_PREFIX = 'custom:';
+
+export function isCustomModel(modelValue: string): boolean {
+  return modelValue.startsWith(CUSTOM_MODEL_PREFIX);
+}
+
+/** Underlying model id on the custom endpoint (e.g. `custom:gpt-5.2` → `gpt-5.2`). */
+export function getCustomModelBaseId(modelValue: string): string {
+  return isCustomModel(modelValue) ? modelValue.slice(CUSTOM_MODEL_PREFIX.length) : modelValue;
+}
+
+/**
+ * Normalized id used for capability pattern-matching: strips the custom
+ * prefix and any leading vendor route segment (LiteLLM ids like
+ * `openai/gpt-5.2` or `anthropic/claude-...`).
+ */
+export function getComparableModelId(modelValue: string): string {
+  const base = getCustomModelBaseId(modelValue);
+  const slash = base.indexOf('/');
+  return slash > 0 ? base.slice(slash + 1) : base;
+}
 
 export interface ProviderInfo {
   id: ModelProvider;
@@ -64,6 +93,7 @@ export const PROVIDERS: Record<ModelProvider, ProviderInfo> = {
   sarvam: { id: 'sarvam', name: 'Sarvam', icon: 'sarvam', hasNew: true },
   inception: { id: 'inception', name: 'Inception', icon: 'inception', hasNew: true },
   nvidia: { id: 'nvidia', name: 'NVIDIA', icon: 'nvidia', hasNew: true },
+  custom: { id: 'custom', name: 'Custom', icon: 'custom' },
 };
 
 export interface Model {
@@ -85,6 +115,14 @@ export interface Model {
   isNew?: boolean;
   parameters?: ModelParameters;
   provider?: ModelProvider; // Optional - will be derived if not specified
+}
+
+export type ReasoningEffortPreference = 'auto' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+
+export interface ReasoningEffortOption {
+  value: ReasoningEffortPreference;
+  label: string;
+  helper: string;
 }
 
 export const models: Model[] = [
@@ -2689,7 +2727,263 @@ export function hasPdfSupport(modelValue: string): boolean {
 
 export function hasReasoningSupport(modelValue: string): boolean {
   const model = getModelConfig(modelValue);
-  return model?.reasoning || false;
+  if (model?.reasoning) return true;
+
+  const normalized = normalizeReasoningModelId(modelValue);
+
+  return (
+    /^scira-gpt(?:5($|-)|-5\.)/.test(modelValue) ||
+    /^gpt-5(?:$|-|\.)/.test(modelValue) ||
+    /^gpt-5(?:$|-|\.)/.test(normalized) ||
+    /^gpt5(?:$|-)/.test(normalized) ||
+    modelValue === 'scira-o3' ||
+    modelValue === 'scira-o4-mini' ||
+    modelValue === 'o3' ||
+    modelValue === 'o4-mini' ||
+    normalized === 'o3' ||
+    normalized === 'o4-mini' ||
+    normalized.startsWith('gemini-2.5-pro') ||
+    normalized.startsWith('gemini-2.5-flash') ||
+    normalized.startsWith('gemini-3-flash') ||
+    normalized.startsWith('gemini-3.1-pro') ||
+    normalized.startsWith('gemini-3.1-flash-lite') ||
+    normalized.startsWith('gemini-3.5-flash') ||
+    normalized.startsWith('grok-4.3') ||
+    normalized.startsWith('grok-4.20-multi-agent') ||
+    matchesClaudePrefix(normalized, 'claude-sonnet-4.5') ||
+    matchesClaudePrefix(normalized, 'claude-sonnet-4.6') ||
+    matchesClaudePrefix(normalized, 'claude-sonnet-5') ||
+    matchesClaudePrefix(normalized, 'claude-opus-4.5') ||
+    matchesClaudePrefix(normalized, 'claude-opus-4.6') ||
+    matchesClaudePrefix(normalized, 'claude-opus-4.7') ||
+    matchesClaudePrefix(normalized, 'claude-opus-4.8') ||
+    matchesClaudePrefix(normalized, 'claude-fable-5') ||
+    matchesClaudePrefix(normalized, 'claude-mythos-5') ||
+    normalized.startsWith('mistral-small-latest') ||
+    normalized.startsWith('mistral-medium-3-5')
+  );
+}
+
+function normalizeReasoningModelId(modelValue: string): string {
+  return getComparableModelId(modelValue).toLowerCase().replace(/^scira-/, '');
+}
+
+function matchesClaudePrefix(normalizedModelId: string, familyPrefix: string): boolean {
+  const normalizedFamilyPrefix = familyPrefix.toLowerCase().replace(/\./g, '[-.]');
+  return new RegExp(`^${normalizedFamilyPrefix}(?:$|[-.])`).test(normalizedModelId);
+}
+
+function createReasoningOption(
+  value: ReasoningEffortPreference,
+  label: string,
+  helper: string,
+): ReasoningEffortOption {
+  return { value, label, helper };
+}
+
+export function getReasoningEffortOptions(modelValue: string): ReasoningEffortOption[] {
+  const normalized = normalizeReasoningModelId(modelValue);
+  const base: ReasoningEffortOption[] = [createReasoningOption('auto', 'Auto', 'Use the model default')];
+
+  if (!hasReasoningSupport(modelValue)) return base;
+
+  // OpenAI latest GPT-5 frontier family
+  if (/^gpt-5\.(2|4|5)(?:$|[-.])/.test(normalized)) {
+    if (/^gpt-5\.(4|5)-pro(?:$|[-.])/.test(normalized)) {
+      return [
+        ...base,
+        createReasoningOption('medium', 'Medium', 'Balanced default'),
+        createReasoningOption('high', 'High', 'More analysis'),
+        createReasoningOption('xhigh', 'XHigh', 'Deepest supported reasoning'),
+      ];
+    }
+
+    return [
+      ...base,
+      createReasoningOption('off', 'Off', 'Disable reasoning'),
+      createReasoningOption('low', 'Low', 'Faster replies'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'More analysis'),
+      createReasoningOption('xhigh', 'XHigh', 'Deepest supported reasoning'),
+    ];
+  }
+
+  // OpenAI GPT-5.1 supports none/low/medium/high.
+  if (/^gpt-5\.1(?:$|[-.])/.test(normalized)) {
+    if (normalized.includes('codex')) {
+      return [
+        ...base,
+        createReasoningOption('low', 'Low', 'Faster replies'),
+        createReasoningOption('medium', 'Medium', 'Balanced'),
+        createReasoningOption('high', 'High', 'More analysis'),
+        createReasoningOption('xhigh', 'XHigh', 'Deepest supported reasoning'),
+      ];
+    }
+
+    return [
+      ...base,
+      createReasoningOption('off', 'Off', 'Disable reasoning'),
+      createReasoningOption('low', 'Low', 'Faster replies'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'More analysis'),
+    ];
+  }
+
+  // Older GPT-5 family supports minimal/low/medium/high.
+  if (/^gpt-5(?:$|[-.])/.test(normalized) || normalized === 'gpt5' || normalized === 'gpt5-mini' || normalized === 'gpt5-nano') {
+    if (normalized.includes('codex')) {
+      return [
+        ...base,
+        createReasoningOption('low', 'Low', 'Faster replies'),
+        createReasoningOption('medium', 'Medium', 'Balanced'),
+        createReasoningOption('high', 'High', 'More analysis'),
+        createReasoningOption('xhigh', 'XHigh', 'Deepest supported reasoning'),
+      ];
+    }
+
+    return [
+      ...base,
+      createReasoningOption('minimal', 'Minimal', 'Light reasoning'),
+      createReasoningOption('low', 'Low', 'Faster replies'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'More analysis'),
+    ];
+  }
+
+  // xAI latest families
+  if (normalized.startsWith('grok-4.20-multi-agent')) {
+    return [
+      ...base,
+      createReasoningOption('low', 'Low', 'Use fewer agents'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'Use more agents'),
+      createReasoningOption('xhigh', 'XHigh', 'Maximum supported agent effort'),
+    ];
+  }
+
+  if (
+    normalized.startsWith('grok-4.3') ||
+    normalized.startsWith('grok-4.1-fast-reasoning') ||
+    normalized.startsWith('grok-4-fast-reasoning') ||
+    normalized.startsWith('grok-4.20-reasoning')
+  ) {
+    return [
+      ...base,
+      createReasoningOption('off', 'Off', 'Disable reasoning'),
+      createReasoningOption('low', 'Low', 'Faster replies'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'More analysis'),
+    ];
+  }
+
+  // Gemini current families
+  if (
+    normalized === 'google-pro-think' ||
+    normalized.startsWith('gemini-3.1-pro') ||
+    normalized.startsWith('gemini-2.5-pro')
+  ) {
+    return [
+      ...base,
+      createReasoningOption('low', 'Low', 'Lower cost and latency'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'More analysis'),
+    ];
+  }
+
+  if (
+    normalized === 'google-think' ||
+    normalized === 'gemini-3-flash-think' ||
+    normalized === 'gemini-3.1-flash-lite-think' ||
+    normalized.startsWith('gemini-2.5-flash') ||
+    normalized.startsWith('gemini-3-flash') ||
+    normalized.startsWith('gemini-3.1-flash-lite') ||
+    normalized.startsWith('gemini-3.5-flash')
+  ) {
+    return [
+      ...base,
+      createReasoningOption('off', 'Off', 'Disable or minimize thinking'),
+      createReasoningOption('minimal', 'Minimal', 'Very light thinking'),
+      createReasoningOption('low', 'Low', 'Lower cost and latency'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'More analysis'),
+    ];
+  }
+
+  // Anthropic adaptive thinking families
+  if (
+    normalized.includes('anthropic-think') ||
+    normalized.includes('anthropic-opus-think') ||
+    matchesClaudePrefix(normalized, 'claude-sonnet-4.5') ||
+    matchesClaudePrefix(normalized, 'claude-opus-4.5')
+  ) {
+    return [
+      ...base,
+      createReasoningOption('off', 'Off', 'Disable thinking'),
+      createReasoningOption('low', 'Low', 'Lower cost and latency'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'More analysis'),
+    ];
+  }
+
+  if (
+    normalized.includes('anthropic-sonnet-4.6-think') ||
+    normalized.includes('anthropic-opus-4.6-think') ||
+    matchesClaudePrefix(normalized, 'claude-sonnet-4.6') ||
+    matchesClaudePrefix(normalized, 'claude-opus-4.6')
+  ) {
+    return [
+      ...base,
+      createReasoningOption('off', 'Off', 'Disable thinking'),
+      createReasoningOption('low', 'Low', 'Lower cost and latency'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'More analysis'),
+      createReasoningOption('max', 'Max', 'Deepest supported reasoning'),
+    ];
+  }
+
+  if (
+    normalized.includes('anthropic-sonnet-5') ||
+    normalized.includes('anthropic-opus-4.7') ||
+    normalized.includes('anthropic-opus-4.8') ||
+    normalized.includes('anthropic-fable-5') ||
+    normalized.includes('anthropic-mythos-5') ||
+    matchesClaudePrefix(normalized, 'claude-sonnet-5') ||
+    matchesClaudePrefix(normalized, 'claude-opus-4.7') ||
+    matchesClaudePrefix(normalized, 'claude-opus-4.8') ||
+    matchesClaudePrefix(normalized, 'claude-fable-5') ||
+    matchesClaudePrefix(normalized, 'claude-mythos-5')
+  ) {
+    return [
+      ...base,
+      createReasoningOption('off', 'Off', 'Disable thinking'),
+      createReasoningOption('low', 'Low', 'Lower cost and latency'),
+      createReasoningOption('medium', 'Medium', 'Balanced'),
+      createReasoningOption('high', 'High', 'More analysis'),
+      createReasoningOption('xhigh', 'XHigh', 'Deeper adaptive thinking'),
+      createReasoningOption('max', 'Max', 'Deepest supported reasoning'),
+    ];
+  }
+
+  if (
+    normalized.includes('mistral-small-think') ||
+    normalized.includes('mistral-medium') ||
+    normalized.startsWith('mistral-small-latest') ||
+    normalized.startsWith('mistral-medium-3-5')
+  ) {
+    return [
+      ...base,
+      createReasoningOption('off', 'Off', 'Disable reasoning'),
+      createReasoningOption('high', 'High', 'Show full reasoning'),
+    ];
+  }
+
+  return [
+    ...base,
+    createReasoningOption('off', 'Off', 'Disable reasoning'),
+    createReasoningOption('low', 'Low', 'Faster replies'),
+    createReasoningOption('medium', 'Medium', 'Balanced'),
+    createReasoningOption('high', 'High', 'More analysis'),
+  ];
 }
 
 export function isExperimentalModel(modelValue: string): boolean {
@@ -2886,6 +3180,16 @@ export const freeUnlimitedModels = models.filter((m) => m.freeUnlimited).map((m)
 
 // Helper function to derive provider from model value/label patterns
 export function getModelProvider(modelValue: string, label?: string): ModelProvider {
+  // Custom-endpoint models map to the provider of their underlying id
+  // (e.g. `custom:gpt-5.2` → openai) so they carry the right logo and
+  // capability handling; unrecognized ids stay under the Custom provider.
+  if (isCustomModel(modelValue)) {
+    return matchProviderByPatterns(getCustomModelBaseId(modelValue), label) ?? 'custom';
+  }
+  return matchProviderByPatterns(modelValue, label) ?? 'openai';
+}
+
+function matchProviderByPatterns(modelValue: string, label?: string): ModelProvider | null {
   const value = modelValue.toLowerCase();
   const modelLabel = (label || '').toLowerCase();
 
@@ -2904,7 +3208,7 @@ export function getModelProvider(modelValue: string, label?: string): ModelProvi
   }
 
   // Anthropic (Claude)
-  if (value.includes('anthropic') || value.includes('haiku') || modelLabel.includes('claude')) {
+  if (value.includes('anthropic') || value.includes('claude') || value.includes('haiku') || modelLabel.includes('claude')) {
     return 'anthropic';
   }
 
@@ -2999,8 +3303,7 @@ export function getModelProvider(modelValue: string, label?: string): ModelProvi
     return 'inception';
   }
 
-  // Default fallback
-  return 'openai';
+  return null;
 }
 
 // Get provider info for a model

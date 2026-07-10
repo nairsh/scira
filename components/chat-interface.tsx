@@ -75,14 +75,15 @@ import { useSyncedPreferences } from '@/hooks/use-synced-preferences';
 import { SEARCH_LIMITS } from '@/lib/constants';
 import { ChatSDKError } from '@/lib/errors';
 import { cn, SearchGroupId } from '@/lib/utils';
-import { requiresProSubscription } from '@/ai/models';
+import { getReasoningEffortOptions, requiresProSubscription, type ReasoningEffortPreference } from '@/ai/models';
 import { ConnectorProvider } from '@/lib/connectors';
 
 // State management imports
 import { chatReducer, createInitialState } from '@/components/chat-state';
 import { useDataStream } from './data-stream-provider';
 import { DefaultChatTransport } from 'ai';
-import { ChatMessage } from '@/lib/types';
+import { ChatMessage, type CouncilModelChoice } from '@/lib/types';
+import { consumePendingChatMessage } from '@/lib/pending-chat-message';
 import type { ElicitationData } from '@/components/mcp-elicitation-modal';
 
 interface ChatInterfaceProps {
@@ -101,9 +102,33 @@ interface AutoRouterConfig {
   }>;
 }
 
-type ReasoningEffortPreference = 'auto' | 'off' | 'low' | 'medium' | 'high';
-
 const INITIAL_QUERY_DEDUPE_WINDOW_MS = 5000;
+
+// One-time migration (2026-07): 'chat' replaced 'web' as the default mode.
+// Users who never explicitly picked a mode have 'web' persisted from the old default.
+if (typeof window !== 'undefined' && !localStorage.getItem('scira-group-default-migrated')) {
+  try {
+    const stored = localStorage.getItem('scira-selected-group');
+    if (stored === '"web"' || stored === 'web') {
+      localStorage.setItem('scira-selected-group', '"chat"');
+    }
+    localStorage.setItem('scira-group-default-migrated', 'true');
+  } catch {
+    // localStorage unavailable; nothing to migrate
+  }
+}
+
+// One-time migration (2026-07): 'council' (Model Council) replaced 'multi-agent'.
+if (typeof window !== 'undefined') {
+  try {
+    const stored = localStorage.getItem('scira-selected-group');
+    if (stored === '"multi-agent"' || stored === 'multi-agent') {
+      localStorage.setItem('scira-selected-group', '"council"');
+    }
+  } catch {
+    // localStorage unavailable; nothing to migrate
+  }
+}
 
 const ChatInterface = memo(
   ({
@@ -120,6 +145,8 @@ const ChatInterface = memo(
     const [query] = useQueryState('query', parseAsString.withDefault(''));
     const [q] = useQueryState('q', parseAsString.withDefault(''));
     const [groupParam] = useQueryState('group', parseAsString.withDefault(''));
+    // New chats started from a project page (/?project=<id>) attach to that project.
+    const [projectParam] = useQueryState('project', parseAsString.withDefault(''));
     const [input, setInput] = useLocalStorage<string>('scira-draft-input', '');
     const [localChatTitle, setLocalChatTitle] = useState<string>(chatTitle || (initialChatId ? 'Chat' : 'New Chat'));
     const [isEditingTitle, setIsEditingTitle] = useState(false); // legacy inline edit (to be removed)
@@ -173,7 +200,7 @@ const ChatInterface = memo(
       'auto',
     );
     const initialGroupDefault = (
-      groupParam ? (groupParam as unknown as SearchGroupId) : ('web' as SearchGroupId)
+      groupParam ? (groupParam as unknown as SearchGroupId) : ('chat' as SearchGroupId)
     ) as SearchGroupId;
     const [selectedGroup, setSelectedGroup] = useLocalStorage<SearchGroupId>(
       'scira-selected-group',
@@ -184,6 +211,8 @@ const ChatInterface = memo(
     ) as SearchGroupId;
     const [selectedConnectors, setSelectedConnectors] = useState<ConnectorProvider[]>([]);
     const [isMultiAgentModeEnabled, setIsMultiAgentModeEnabled] = useLocalStorage('scira-multi-agent-enabled', false);
+    // Models selected for Model Council runs (with per-model reasoning toggles).
+    const [councilModels, setCouncilModels] = useLocalStorage<CouncilModelChoice[]>('scira-council-models', []);
     const [isCustomInstructionsEnabled, setIsCustomInstructionsEnabled] = useLocalStorage(
       'scira-custom-instructions-enabled',
       true,
@@ -267,6 +296,42 @@ const ChatInterface = memo(
     const isUserMax = user?.isMaxUser === true;
 
     const { dataStream, setDataStream } = useDataStream();
+
+    const upsertRecentChat = useCallback(
+      (chatMeta: {
+        id: string;
+        title?: string;
+        visibility?: 'public' | 'private';
+        createdAt?: Date;
+        updatedAt?: Date;
+        isPinned?: boolean;
+      }) => {
+        if (!user?.id) return;
+
+        queryClient.setQueryData(['recent-chats', user.id], (existing: any) => {
+          const now = new Date();
+          const nextChat = {
+            id: chatMeta.id,
+            title: chatMeta.title ?? 'New Chat',
+            createdAt: chatMeta.createdAt ?? now,
+            updatedAt: chatMeta.updatedAt ?? now,
+            isPinned: chatMeta.isPinned ?? false,
+            visibility: chatMeta.visibility ?? chatState.selectedVisibilityType,
+          };
+
+          if (!existing) {
+            return { chats: [nextChat], hasMore: false };
+          }
+
+          const currentChats = Array.isArray(existing.chats) ? existing.chats : [];
+          return {
+            ...existing,
+            chats: [nextChat, ...currentChats.filter((chat: any) => chat.id !== nextChat.id)],
+          };
+        });
+      },
+      [chatState.selectedVisibilityType, queryClient, user?.id],
+    );
 
     const initialState = useMemo(
       () => ({
@@ -509,6 +574,14 @@ const ChatInterface = memo(
       return selectedModel;
     }, [selectedModel, isUserPro, proStatusLoading]);
     const shouldBypassLimits = shouldBypassLimitsForModel(effectiveSelectedModel);
+    const effectiveReasoningModel = selectedModel === 'scira-auto' ? autoRoutedModel?.model ?? selectedModel : effectiveSelectedModel;
+    const effectiveReasoningOptions = useMemo(
+      () => getReasoningEffortOptions(effectiveReasoningModel),
+      [effectiveReasoningModel],
+    );
+    const effectiveReasoningEffort = useMemo(() => {
+      return effectiveReasoningOptions.some((option) => option.value === reasoningEffort) ? reasoningEffort : 'auto';
+    }, [effectiveReasoningOptions, reasoningEffort]);
 
     // Check the appropriate limit based on selected group
     const isExtremeMode = effectiveSelectedGroup === 'extreme';
@@ -571,8 +644,12 @@ const ChatInterface = memo(
     const extremeSearchModelRef = useRef(extremeSearchModel);
     const selectedConnectorsRef = useRef(selectedConnectors);
     const isMultiAgentModeEnabledRef = useRef(isMultiAgentModeEnabled);
+    const councilModelsRef = useRef(councilModels);
+    councilModelsRef.current = councilModels;
     const isTemporaryChatRef = useRef(isTemporaryChat);
-    const reasoningEffortRef = useRef(reasoningEffort);
+    const reasoningEffortRef = useRef(effectiveReasoningEffort);
+    const projectIdRef = useRef(projectParam);
+    projectIdRef.current = projectParam;
 
     // Update refs whenever state changes - this ensures we always have current values
     selectedModelRef.current = effectiveSelectedModel;
@@ -584,7 +661,7 @@ const ChatInterface = memo(
     selectedConnectorsRef.current = selectedConnectors;
     isMultiAgentModeEnabledRef.current = isMultiAgentModeEnabled;
     isTemporaryChatRef.current = isTemporaryChat;
-    reasoningEffortRef.current = reasoningEffort;
+    reasoningEffortRef.current = effectiveReasoningEffort;
 
     const [activeElicitation, setActiveElicitation] = useState<ElicitationData | null>(null);
     const dismissedElicitationIdsRef = useRef<Set<string>>(new Set());
@@ -623,10 +700,10 @@ const ChatInterface = memo(
               id: chatId,
               messages: shouldTrimRequestHistory && latestUserMessage ? [latestUserMessage] : messages,
               model: selectedModelRef.current,
-              group:
-                isUserPro && isMultiAgentModeEnabledRef.current
-                  ? ('multi-agent' as SearchGroupId)
-                  : selectedGroupRef.current,
+              group: isMultiAgentModeEnabledRef.current ? ('council' as SearchGroupId) : selectedGroupRef.current,
+              ...(isMultiAgentModeEnabledRef.current || selectedGroupRef.current === 'council'
+                ? { councilModels: councilModelsRef.current }
+                : {}),
               timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
               isCustomInstructionsEnabled: isCustomInstructionsEnabledRef.current,
               searchProvider: searchProviderRef.current,
@@ -635,6 +712,7 @@ const ChatInterface = memo(
               selectedConnectors: selectedConnectorsRef.current,
               isTemporaryChat: isTemporaryChatRef.current,
               reasoningEffort: reasoningEffortRef.current,
+              ...(projectIdRef.current ? { projectId: projectIdRef.current } : {}),
               ...(initialChatId ? { chat_id: initialChatId } : {}),
               ...body,
             },
@@ -677,6 +755,11 @@ const ChatInterface = memo(
           if (titleData?.title) {
             setLocalChatTitle(titleData.title);
             setTitleInput(titleData.title);
+            upsertRecentChat({
+              id: chatId,
+              title: titleData.title,
+              updatedAt: new Date(),
+            });
           }
         }
         setDataStream((ds) => (ds ? [...ds, dataPart] : []));
@@ -918,6 +1001,28 @@ const ChatInterface = memo(
       isTemporaryChat,
       chatId,
     ]);
+
+    // Handle a message composed elsewhere (project page composer): consume it
+    // and send through the normal flow so streaming starts immediately.
+    useEffect(() => {
+      if (initializedRef.current || messages.length > 0 || initialChatId) return;
+      const pending = consumePendingChatMessage();
+      if (!pending) return;
+      initializedRef.current = true;
+
+      const textPart = pending.parts.find((part) => part.type === 'text') as { text?: string } | undefined;
+      lastSubmittedQueryRef.current = textPart?.text ?? '';
+      dispatch({ type: 'SET_HAS_SUBMITTED', payload: true });
+
+      sendMessageWithAutoRouting({
+        role: 'user',
+        parts: pending.parts as any,
+      });
+
+      if (user && !isTemporaryChat) {
+        window.history.replaceState({}, '', `/search/${chatId}`);
+      }
+    }, [messages.length, initialChatId, sendMessageWithAutoRouting, user, isTemporaryChat, chatId]);
 
     // Generate suggested questions when opening a chat directly.
     useEffect(() => {
@@ -1609,7 +1714,17 @@ const ChatInterface = memo(
                     onHighlight={handleHighlight}
                     hasSubmitted={chatState.hasSubmitted}
                     isTransitioning={isTransitioning}
-                    onBeforeSubmit={() => setIsTransitioning(true)}
+                    onBeforeSubmit={() => {
+                      setIsTransitioning(true);
+                      if (!initialChatId && !isTemporaryChat && user?.id) {
+                        upsertRecentChat({
+                          id: chatId,
+                          title: 'New Chat',
+                          createdAt: new Date(),
+                          updatedAt: new Date(),
+                        });
+                      }
+                    }}
                   />
                 )}
 
@@ -1677,6 +1792,8 @@ const ChatInterface = memo(
                             }
                           : undefined
                       }
+                      councilModels={councilModels}
+                      setCouncilModels={setCouncilModels}
                       usageData={
                         usageData
                           ? {
@@ -1691,7 +1808,17 @@ const ChatInterface = memo(
                       isTemporaryChatLocked={isTemporaryChatLocked}
                       setIsTemporaryChatEnabled={setIsTemporaryChatEnabled}
                       autoRoutedModel={autoRoutedModel}
-                      onBeforeSubmit={() => setIsTransitioning(true)}
+                      onBeforeSubmit={() => {
+                        setIsTransitioning(true);
+                        if (!initialChatId && !isTemporaryChat && user?.id) {
+                          upsertRecentChat({
+                            id: chatId,
+                            title: 'New Chat',
+                            createdAt: new Date(),
+                            updatedAt: new Date(),
+                          });
+                        }
+                      }}
                     />
 
                     {/* Example Categories - only for non-pro, non-temporary users */}

@@ -65,6 +65,7 @@ export function ModelDefaultsSection() {
   const [extremeModel, setExtremeModel] = useSyncedPreferences<string>('scira-extreme-search-model', 'scira-ext-1');
   const [autoRouterEnabled, setAutoRouterEnabled] = useSyncedPreferences<boolean>('scira-auto-router-enabled', false);
   const [taskModel, setTaskModel] = useSyncedPreferences<string>('scira-task-model', 'scira-name');
+  const [judgeModel, setJudgeModel] = useSyncedPreferences<string>('scira-judge-model', 'scira-default');
 
   const { isModelEnabled } = useModelAvailability();
   const availableModels = useAvailableModels();
@@ -113,7 +114,7 @@ export function ModelDefaultsSection() {
         </Select>
       </SettingRow>
 
-      <SettingRow label="Extreme search model" description="Model used for deep multi-step research runs.">
+      <SettingRow label="Research agent model" description="Model used for deep multi-step research runs.">
         <Select value={extremeModel} onValueChange={setExtremeModel}>
           <SelectTrigger className="w-56">
             <SelectValue placeholder="Select model" />
@@ -133,6 +134,32 @@ export function ModelDefaultsSection() {
         description="Used for background tasks such as automatically naming new chats."
       >
         <Select value={taskModel} onValueChange={setTaskModel}>
+          <SelectTrigger className="w-56">
+            <SelectValue placeholder="Select model" />
+          </SelectTrigger>
+          <SelectContent className="max-h-80">
+            {sortedModels.map((model) => {
+              const provider = model.provider || getModelProvider(model.value, model.label);
+              const providerName = getModelProviderInfo(model.value)?.name ?? provider;
+              return (
+                <SelectItem key={model.value} value={model.value}>
+                  <span className="inline-flex items-center gap-2">
+                    <ProviderIcon provider={provider} size={14} className="text-foreground/70" />
+                    {model.label}
+                    <span className="text-[10px] text-muted-foreground">{providerName}</span>
+                  </span>
+                </SelectItem>
+              );
+            })}
+          </SelectContent>
+        </Select>
+      </SettingRow>
+
+      <SettingRow
+        label="Judge model"
+        description="Used to synthesize and compare Model Council answers."
+      >
+        <Select value={judgeModel} onValueChange={setJudgeModel}>
           <SelectTrigger className="w-56">
             <SelectValue placeholder="Select model" />
           </SelectTrigger>

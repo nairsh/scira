@@ -11,6 +11,7 @@ import { useUser } from '@/contexts/user-context';
 import { ProvidersSection, SearchKeysSection } from '@/components/settings/api-keys-section';
 import {
   ACCOUNT_SETTINGS_SECTIONS,
+  SettingsSectionRail,
   SETTINGS_SECTIONS,
   resolveSettingsTab,
 } from '@/components/settings/settings-nav';
@@ -54,53 +55,55 @@ function SettingsContent() {
         </div>
       </header>
 
-      <main
-        className={`flex-1 overflow-auto p-4 md:p-6 mx-auto w-full space-y-5 ${
-          activeSection.value === 'providers' ? 'max-w-5xl' : 'max-w-3xl'
-        }`}
-      >
-        {/* Mobile section picker — on desktop the app sidebar shows the sections */}
-        <div className="md:hidden">
-          <Select value={activeSection.value} onValueChange={setActiveTab}>
-            <SelectTrigger className="w-full">
-              <SelectValue>
-                <div className="flex items-center gap-2">
-                  <HugeiconsIcon icon={activeSection.icon} size={16} strokeWidth={1.5} />
-                  <span>{activeSection.label}</span>
-                </div>
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent>
-              {sections.map((section) => (
-                <SelectItem key={section.value} value={section.value}>
+      <div className="flex">
+        <SettingsSectionRail sections={sections} activeTab={activeSection.value} />
+        <main
+          className={`flex-1 overflow-auto p-4 md:p-6 mx-auto w-full space-y-5 ${
+            activeSection.value === 'providers' ? 'max-w-5xl' : 'max-w-3xl'
+          }`}
+        >
+          <div className="lg:hidden">
+            <Select value={activeSection.value} onValueChange={setActiveTab}>
+              <SelectTrigger className="w-full">
+                <SelectValue>
                   <div className="flex items-center gap-2">
-                    <HugeiconsIcon icon={section.icon} size={16} strokeWidth={1.5} />
-                    <span>{section.label}</span>
+                    <HugeiconsIcon icon={activeSection.icon} size={16} strokeWidth={1.5} />
+                    <span>{activeSection.label}</span>
                   </div>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
-
-        <div>
-          <h2 className="text-base font-semibold">{activeSection.label}</h2>
-          <p className="text-sm text-muted-foreground">{activeSection.description}</p>
-        </div>
-
-        {activeSection.value === 'providers' && <ProvidersSection />}
-        {activeSection.value === 'models' && <ModelDefaultsSection />}
-        {activeSection.value === 'search' && (
-          <div className="space-y-4">
-            <SearchPreferencesSection />
-            <SearchKeysSection />
+                </SelectValue>
+              </SelectTrigger>
+              <SelectContent>
+                {sections.map((section) => (
+                  <SelectItem key={section.value} value={section.value}>
+                    <div className="flex items-center gap-2">
+                      <HugeiconsIcon icon={section.icon} size={16} strokeWidth={1.5} />
+                      <span>{section.label}</span>
+                    </div>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
-        )}
-        {activeSection.value === 'ui' && <UiPreferencesSection />}
-        {activeSection.value === 'advanced' && <AdvancedSection />}
-        {activeSection.value === 'connectors' && <ConnectorsSection user={user} />}
-        {activeSection.value === 'uploads' && <UploadsSection />}
-      </main>
+
+          <div>
+            <h2 className="text-base font-semibold">{activeSection.label}</h2>
+            <p className="text-sm text-muted-foreground">{activeSection.description}</p>
+          </div>
+
+          {activeSection.value === 'providers' && <ProvidersSection />}
+          {activeSection.value === 'models' && <ModelDefaultsSection />}
+          {activeSection.value === 'search' && (
+            <div className="space-y-4">
+              <SearchPreferencesSection />
+              <SearchKeysSection />
+            </div>
+          )}
+          {activeSection.value === 'ui' && <UiPreferencesSection />}
+          {activeSection.value === 'advanced' && <AdvancedSection />}
+          {activeSection.value === 'connectors' && <ConnectorsSection user={user} />}
+          {activeSection.value === 'uploads' && <UploadsSection />}
+        </main>
+      </div>
     </div>
   );
 }

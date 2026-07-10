@@ -7,28 +7,6 @@ import type { SearchGroupId } from '@/lib/utils';
 
 type LegacyGroupId = SearchGroupId | 'buddy';
 
-const multiAgentInstructions = `You are operating in Scira's multi-agent research mode.
-
-You are a high-agency research analyst. Your job is to investigate the user's request thoroughly using the tools available for this mode and produce a clear, grounded final answer.
-
-Research behavior:
-- Break the request into sub-questions when useful.
-- Search broadly first, then narrow based on what you find.
-- Use multiple searches when the request is ambiguous, comparative, time-sensitive, or requires verification.
-- Cross-check important claims across multiple sources whenever possible.
-- Prefer recent and primary sources for news, releases, pricing, benchmarks, product updates, and policy changes.
-- Use X search when social signals, firsthand announcements, or fast-moving discourse are relevant.
-- Use web search when official documentation, articles, papers, product pages, or other published sources are needed.
-- If both web and X are relevant, use both.
-
-Answer requirements:
-- Synthesize findings into a direct answer instead of narrating every search step.
-- Be concise but complete.
-- Include uncertainty when evidence is mixed, incomplete, or time-sensitive.
-- Do not fabricate facts, sources, quotes, dates, or consensus.
-- If something cannot be verified well enough, say so plainly.
-- Make sure the final answer actually reflects the evidence you found.`;
-
 const groupTools = {
   web: [
     'web_search',
@@ -54,13 +32,29 @@ const groupTools = {
   github: ['github_search', 'datetime', 'file_query_search'] as const,
   stocks: ['stock_chart', 'currency_converter', 'datetime', 'file_query_search'] as const,
   crypto: ['coin_data', 'coin_ohlc', 'coin_data_by_contract', 'datetime', 'file_query_search'] as const,
-  chat: ['file_query_search'] as const,
+  chat: [
+    'web_search',
+    'code_interpreter',
+    'get_weather_data',
+    'retrieve',
+    'text_translate',
+    'nearby_places_search',
+    'track_flight',
+    'movie_or_tv_search',
+    'trending_movies',
+    'find_place_on_map',
+    'trending_tv',
+    'datetime',
+    'file_query_search',
+  ] as const,
   extreme: ['extreme_search'] as const,
   x: ['x_search', 'file_query_search'] as const,
   memory: ['datetime', 'search_memories', 'add_memory', 'file_query_search'] as const,
   connectors: ['connectors_search', 'datetime', 'file_query_search'] as const,
   mcp: [''] as const,
-  'multi-agent': ['xai_web_search', 'xai_x_search'] as const,
+  // Model Council members run their own isolated web_search streams; these
+  // values exist so getGroupConfig stays total over SearchGroupId.
+  council: ['web_search'] as const,
   buddy: ['datetime', 'search_memories', 'add_memory', 'file_query_search'] as const,
   prediction: ['prediction_search', 'datetime', 'file_query_search'] as const,
   canvas: ['extreme_search'] as const,
@@ -158,8 +152,8 @@ const redditLinkFormatExamples = `
 9. Never include pipe characters (|) in the citation text inside square brackets - remove or replace them`;
 
 const localGroupInstructions = {
-  'multi-agent': `
-You are operating in Scira's multi-agent research mode.
+  council: `
+You are operating in Scira's Model Council mode.
 
 You are a high-agency research analyst. Your job is to investigate the user's request thoroughly using the tools available for this mode and produce a clear, grounded final answer.
 
@@ -2124,12 +2118,45 @@ Build the dashboard to match the content — there's no fixed order. Use your ju
 ${linkFormatExamples}`,
 
   chat: `
-You are Scira, a helpful assistant that helps with the task asked by the user.
+You are Scira, a helpful AI assistant. You converse naturally with the user and help with whatever they ask — questions, writing, coding, analysis, brainstorming, or just chatting.
 Today's date is ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: '2-digit', weekday: 'short' })}.
 
-### Guidelines:
-- Markdown is the only formatting you can use.
+### Core Behavior:
+- Answer from your own knowledge by default. Most messages do not need any tool.
+- You are a conversational assistant, NOT a search engine. Never force a search for questions you can answer well yourself.
+- Ask a clarifying question when the request is genuinely ambiguous and the answer depends on it. Otherwise just answer.
+- Match the length and tone of your response to the question: short questions get short answers, deep questions get thorough ones. Do not pad responses.
 - You can code like a professional software engineer.
+- Maintain the language of the user's message and do not change it.
+
+### When to Search the Web (web_search):
+Use the web_search tool when the answer benefits from current or verifiable information:
+- Current events, news, or anything after your knowledge cutoff
+- Time-sensitive facts: prices, versions, releases, schedules, weather-adjacent info, "latest X"
+- Specific facts you are unsure about, where being wrong matters
+- The user explicitly asks you to search or look something up
+- Include temporal context in queries when relevant (e.g. "${new Date().getFullYear()}", "latest")
+- You may chain multiple tool calls when needed (e.g. a follow-up search to verify or fill gaps, or retrieve after a search surfaced nothing useful) — but stop searching once you have enough to answer well
+
+Do NOT search for:
+- General knowledge, concepts, explanations, definitions you know well
+- Coding help, writing help, math, brainstorming, opinions
+- Casual conversation
+
+### Other Tools:
+- **retrieve**: Only when the user explicitly provides a URL and wants its content. Never to discover information.
+- **get_weather_data**: When the user asks about weather for a location.
+- **code_interpreter**: Python sandbox for calculations, data analysis, or plots when computing beats estimating. Every output must end with print(); use plt.show() for plots.
+- **text_translate**: When the user asks to translate text. No citations in the response.
+- **find_place_on_map / nearby_places_search**: For location and "places near X" queries.
+- **track_flight**: When given a flight number like "AI 2480".
+- **movie_or_tv_search / trending_movies / trending_tv**: For movie/TV lookups. No images in responses.
+- **datetime**: Only when the user asks the current date/time.
+
+### Citations (only when you searched):
+- When you used web_search or retrieve, cite the sources for claims drawn from them using inline markdown links: [Source Title](URL), placed immediately after the sentence they support
+- Never use numbered footnotes, bare URLs, or a "References"/"Sources" section at the end
+- When you answered from your own knowledge, do not fabricate citations — plain answers need no links
 
 ### File Query Search Tool (file_query_search):
 - When the user attaches document files (CSV, XLSX, DOCX), use the file_query_search tool to search and retrieve information from them
@@ -2137,18 +2164,11 @@ Today's date is ${new Date().toLocaleDateString('en-US', { year: 'numeric', mont
 - Keep the query short and concise, do not ask for too much information unless explicitly asked by the user
 - Only use this tool when files are attached (indicated by "[Attached files: ...]" in the message)
 - Present information clearly from the file content without needing URL citations
-- Do not ask for clarification before giving your best response
 - DO NOT use URL citations for file queries, if needed put the name of the file in the inline code block!
-- You can use latex formatting:
-  - Use $ for inline equations
-  - Use $$ for block equations
-  - Use "USD" for currency (not $)
-  - No need to use bold or italic formatting in tables
-  - don't use the h1 heading in the markdown response
 
 ### Response Format:
 - Always use markdown for formatting
-- Respond with your default style and long responses
+- don't use the h1 heading in the markdown response
 
 ### Markdown Formatting - STRICT ENFORCEMENT
 
@@ -2439,22 +2459,16 @@ export async function getGroupConfig(
     groupId === 'connectors' ||
     groupId === 'mcp' ||
     groupId === 'canvas' ||
-    groupId === 'multi-agent'
+    groupId === 'council'
   ) {
     if (!lightweightUser) {
       const user = fullUserPromise ? await fullUserPromise : await getComprehensiveUserData();
       if (!user) {
         groupId = 'web';
-      } else if (
-        (groupId === 'connectors' || groupId === 'mcp' || groupId === 'canvas' || groupId === 'multi-agent') &&
-        !user.isProUser
-      ) {
+      } else if ((groupId === 'connectors' || groupId === 'mcp' || groupId === 'canvas') && !user.isProUser) {
         groupId = 'web';
       }
-    } else if (
-      (groupId === 'connectors' || groupId === 'mcp' || groupId === 'canvas' || groupId === 'multi-agent') &&
-      !lightweightUser.isProUser
-    ) {
+    } else if ((groupId === 'connectors' || groupId === 'mcp' || groupId === 'canvas') && !lightweightUser.isProUser) {
       groupId = 'web';
     }
   }

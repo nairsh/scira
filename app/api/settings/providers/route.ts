@@ -32,6 +32,7 @@ export async function GET() {
     groq: isRealKey(process.env.GROQ_API_KEY),
     xai: isRealKey(process.env.XAI_API_KEY),
     mistral: isRealKey(process.env.MISTRAL_API_KEY),
+    custom: isRealKey(process.env.CUSTOM_PROVIDER_API_KEY),
     exa: isRealKey(process.env.EXA_API_KEY),
     firecrawl: isRealKey(process.env.FIRECRAWL_API_KEY),
     tavily: isRealKey(process.env.TAVILY_API_KEY),

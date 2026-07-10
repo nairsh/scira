@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import type { Model, ModelProvider } from '@/ai/models';
-import { getModelProvider, models as staticModels } from '@/ai/models';
+import { getModelProvider, isCustomModel, models as staticModels } from '@/ai/models';
 import {
   fetchProviderModelsAction,
   getProviderKeysAction,
@@ -196,6 +196,10 @@ export function useProviderModelCatalogs() {
 }
 
 function catalogModelToUiModel(provider: ModelProvider, model: ProviderCatalogModel): Model {
+  const inferredProvider =
+    model.mappedProvider ??
+    (provider === 'custom' ? getModelProvider(model.id, model.label) : provider);
+
   return {
     value: model.id,
     label: model.label || model.id,
@@ -209,7 +213,10 @@ function catalogModelToUiModel(provider: ModelProvider, model: ProviderCatalogMo
     requiresAuth: true,
     freeUnlimited: false,
     maxOutputTokens: model.maxOutputTokens ?? 8000,
-    provider,
+    // Custom-endpoint models display under the provider they were mapped to
+    // (OpenAI logo for GPT models, ...); gating still keys off the `custom:`
+    // value prefix (see useModelAvailability).
+    provider: inferredProvider,
   };
 }
 
@@ -245,6 +252,9 @@ export function useModelAvailability() {
   const isProviderActive = useCallback(
     (provider: ModelProvider): boolean => {
       if (!isProviderEnabled(providerSettings[provider])) return false;
+      // A custom endpoint may be keyless (e.g. local LiteLLM) — a base URL is
+      // enough to count as configured.
+      if (provider === 'custom' && providerSettings.custom?.baseUrl?.trim()) return true;
       return isModelProviderConfigured(provider);
     },
     [providerSettings, isModelProviderConfigured],
@@ -252,7 +262,11 @@ export function useModelAvailability() {
 
   const isModelEnabled = useCallback(
     (model: Pick<Model, 'value' | 'label' | 'provider'>): boolean => {
-      const provider = model.provider || getModelProvider(model.value, model.label);
+      // Custom-endpoint models may display under their mapped provider, but
+      // availability is governed by the Custom provider's settings.
+      const provider = isCustomModel(model.value)
+        ? 'custom'
+        : model.provider || getModelProvider(model.value, model.label);
       if (!isProviderActive(provider)) return false;
       const enabledModels = providerSettings[provider]?.models;
       if (!enabledModels) return true;

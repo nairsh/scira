@@ -339,7 +339,7 @@ export default function AboutPage() {
     { icon: TrendingUp, name: 'Stocks', description: 'Market data, charts, and financial analysis' },
     { icon: Code, name: 'Code', description: 'Get context about languages and frameworks' },
     { icon: BookOpen, name: 'Academic', description: 'Research papers, citations, and scholarly sources' },
-    { icon: BarChart3, name: 'Extreme', description: 'Deep research with multiple sources and analysis' },
+    { icon: BarChart3, name: 'Research Agent', description: 'Deep research with multiple sources and analysis' },
     { icon: Newspaper, name: 'Reddit', description: 'Discussions, opinions, and community insights' },
     { icon: Search, name: 'GitHub', description: 'Repositories, code, and developer discussions' },
     { icon: Bitcoin, name: 'Crypto', description: 'Cryptocurrency research powered by CoinGecko' },

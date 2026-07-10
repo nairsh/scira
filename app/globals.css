@@ -40,15 +40,17 @@
    the highlight sweeps across the grid. */
 @keyframes dot-shine {
   0%,
-  35%,
+  40%,
   100% {
     background-color: var(--muted-foreground);
-    opacity: 0.3;
+    opacity: 0.25;
+    transform: scale(1);
   }
 
-  17% {
+  15% {
     background-color: var(--foreground);
     opacity: 1;
+    transform: scale(1.35);
   }
 }
 

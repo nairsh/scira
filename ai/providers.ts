@@ -14,7 +14,7 @@ import { cohere } from '@ai-sdk/cohere';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider';
 import { createRetryable } from 'ai-retry';
 import { createWorkersAI } from 'workers-ai-provider';
-import { getModelConfig, getModelProvider } from './models';
+import { getCustomModelBaseId, getModelConfig, getModelProvider, isCustomModel } from './models';
 
 const ark = createOpenAICompatible({
   name: 'ark',
@@ -89,6 +89,8 @@ export interface UserProviderKeys {
   groq?: string;
   xai?: string;
   mistral?: string;
+  /** Custom OpenAI-compatible endpoint (LiteLLM, ...) API key. */
+  custom?: string;
   /** Optional per-provider API proxy/base URL overrides (from Settings). */
   baseUrls?: {
     openai?: string;
@@ -96,6 +98,7 @@ export interface UserProviderKeys {
     google?: string;
     xai?: string;
     mistral?: string;
+    custom?: string;
   };
 }
 
@@ -530,7 +533,8 @@ const providerCache = new Map<string, ReturnType<typeof buildSciraProvider>>();
 const PROVIDER_CACHE_MAX = 20;
 
 export function getSciraProvider(keys?: UserProviderKeys) {
-  const hasKey = keys && (['openai', 'anthropic', 'google', 'groq', 'xai', 'mistral'] as const).some((id) => keys[id]);
+  const hasKey =
+    keys && (['openai', 'anthropic', 'google', 'groq', 'xai', 'mistral', 'custom'] as const).some((id) => keys[id]);
   const hasBaseUrl = keys?.baseUrls && Object.values(keys.baseUrls).some(Boolean);
   if (!keys || (!hasKey && !hasBaseUrl)) return scira;
   const cacheKey = JSON.stringify([
@@ -556,6 +560,21 @@ export function getSciraProvider(keys?: UserProviderKeys) {
 export function resolveLanguageModel(modelId: string, keys?: UserProviderKeys) {
   if (getModelConfig(modelId)) {
     return getSciraProvider(keys).languageModel(modelId);
+  }
+
+  // Custom-endpoint models (`custom:<id>`) always go to the user's own
+  // OpenAI-compatible endpoint, regardless of which provider the underlying
+  // model maps to for display/capability purposes.
+  if (isCustomModel(modelId)) {
+    const baseURL = keys?.baseUrls?.custom;
+    if (!baseURL) {
+      throw new Error('Custom provider is not configured: set its API Proxy URL in Settings → Providers.');
+    }
+    const customProvider = createOpenAI({
+      apiKey: keys?.custom ?? 'not-set',
+      baseURL,
+    });
+    return customProvider.chat(getCustomModelBaseId(modelId));
   }
 
   const { xai, google, anthropic, mistral, openai } = createDirectProviders(keys);

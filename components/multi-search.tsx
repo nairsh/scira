@@ -51,6 +51,12 @@ const Icons = {
       <path d="M20 6L9 17l-5-5" />
     </svg>
   ),
+  CircleX: ({ className }: { className?: string }) => (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M15 9l-6 6M9 9l6 6" />
+    </svg>
+  ),
   Sparkle: ({ className }: { className?: string }) => <SparklesIcon className={className} />,
   Layers: ({ className }: { className?: string }) => (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
@@ -113,21 +119,54 @@ const getFaviconUrl = (url: string) => {
 };
 
 // Source Card Component
-const SourceCard: React.FC<{ result: SearchResult; onClick?: () => void }> = React.memo(({ result, onClick }) => {
-  const [imageLoaded, setImageLoaded] = React.useState(false);
-  const faviconUrl = React.useMemo(() => getFaviconUrl(result.url), [result.url]);
-  const hostname = React.useMemo(() => new URL(result.url).hostname.replace('www.', ''), [result.url]);
+const SourceCard: React.FC<{ result: SearchResult; onClick?: () => void; variant?: 'default' | 'row' }> = React.memo(
+  ({ result, onClick, variant = 'default' }) => {
+    const [imageLoaded, setImageLoaded] = React.useState(false);
+    const faviconUrl = React.useMemo(() => getFaviconUrl(result.url), [result.url]);
+    const hostname = React.useMemo(() => new URL(result.url).hostname.replace('www.', ''), [result.url]);
 
-  return (
-    <div
-      className={cn(
-        'group relative',
-        'px-3.5 py-2 transition-colors',
-        'hover:bg-muted/10',
-        onClick && 'cursor-pointer',
-      )}
-      onClick={onClick}
-    >
+    // Compact single-row layout used inside the agent timeline: favicon + title on
+    // the left, domain right-aligned (matches the reference "Web Search" node).
+    if (variant === 'row') {
+      return (
+        <div
+          className={cn('group relative flex items-center gap-2.5 px-3.5 py-2 transition-colors hover:bg-muted/10', onClick && 'cursor-pointer')}
+          onClick={onClick}
+        >
+          <div className="relative w-4 h-4 flex items-center justify-center shrink-0 rounded-sm overflow-hidden">
+            {faviconUrl ? (
+              <img
+                src={faviconUrl}
+                alt=""
+                width={16}
+                height={16}
+                className={cn('object-contain', !imageLoaded && 'opacity-0')}
+                onLoad={() => setImageLoaded(true)}
+                onError={(e) => {
+                  setImageLoaded(true);
+                  e.currentTarget.style.display = 'none';
+                }}
+              />
+            ) : (
+              <Icons.Globe className="w-3.5 h-3.5 text-muted-foreground/50" />
+            )}
+          </div>
+          <span className="text-sm text-foreground/90 truncate flex-1 min-w-0">{result.title}</span>
+          <span className="text-xs text-muted-foreground/60 truncate max-w-[40%] shrink-0 text-right">{hostname}</span>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className={cn(
+          'group relative',
+          'px-3.5 py-2 transition-colors',
+          'hover:bg-muted/10',
+          onClick && 'cursor-pointer',
+        )}
+        onClick={onClick}
+      >
       <div className="flex items-center gap-2.5">
         {/* Favicon */}
         <div className="relative w-3.5 h-3.5 flex items-center justify-center shrink-0 rounded-sm overflow-hidden">
@@ -504,12 +543,25 @@ const ImageGallery = React.memo(({ images }: { images: SearchImage[] }) => {
 
 ImageGallery.displayName = 'ImageGallery';
 
+// Query "pill" chip used inside the agent timeline (matches reference ⊗ chips)
+const QueryPill: React.FC<{ query: string; loading?: boolean }> = ({ query, loading }) => (
+  <span className="inline-flex items-center gap-1.5 shrink-0 rounded-full border border-border/60 bg-muted/20 px-2.5 py-1 text-xs text-foreground/80">
+    {loading ? (
+      <Spinner className="w-3 h-3 text-muted-foreground/60" />
+    ) : (
+      <Icons.CircleX className="w-3 h-3 text-muted-foreground/50" />
+    )}
+    {query}
+  </span>
+);
+
 // Loading State Component - Minimal Design
 const LoadingState: React.FC<{
   queries: string[];
   annotations: DataUIPart<CustomUIDataTypes>[];
   args: MultiSearchArgs;
-}> = React.memo(({ queries, annotations, args }) => {
+  layout?: 'default' | 'timeline';
+}> = React.memo(({ queries, annotations, args, layout = 'default' }) => {
   const [isExpanded, setIsExpanded] = React.useState(false);
   const totalResults = React.useMemo(
     () => annotations.reduce((sum, a) => sum + a.data.resultsCount, 0),
@@ -537,6 +589,29 @@ const LoadingState: React.FC<{
       container.scrollLeft += e.deltaY;
     }
   }, []);
+
+  // Timeline layout: borderless, query pills + skeleton rows (the surrounding
+  // AgentTimeline node already provides the "Web Search" label + rail).
+  if (layout === 'timeline') {
+    return (
+      <div className="w-full space-y-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {queries.map((query, i) => {
+            const isCompleted = annotations.some((a) => a.data.query === query && a.data.status === 'completed');
+            return <QueryPill key={i} query={query} loading={!isCompleted} />;
+          })}
+        </div>
+        <div className="rounded-xl border border-border/60 overflow-hidden divide-y divide-border/20">
+          {[...Array(3)].map((_, i) => (
+            <div key={i} className="px-3.5 py-2.5 flex items-center gap-2.5">
+              <div className="w-4 h-4 rounded-sm bg-muted/40 animate-pulse shrink-0" style={{ animationDelay: `${i * 100}ms` }} />
+              <div className="h-3 bg-muted/30 rounded animate-pulse flex-1" style={{ animationDelay: `${i * 100 + 50}ms` }} />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="w-full space-y-3">
@@ -625,10 +700,12 @@ const MultiSearch = ({
   result,
   args,
   annotations = [],
+  layout = 'default',
 }: {
   result: MultiSearchResponse | null;
   args: MultiSearchArgs;
   annotations?: DataQueryCompletionPart[];
+  layout?: 'default' | 'timeline';
 }) => {
   const [isClient, setIsClient] = React.useState(false);
   const [isExpanded, setIsExpanded] = React.useState(false);
@@ -659,7 +736,7 @@ const MultiSearch = ({
   );
 
   if (!result) {
-    return <LoadingState queries={normalizedArgs.queries} annotations={annotations} args={normalizedArgs} />;
+    return <LoadingState queries={normalizedArgs.queries} annotations={annotations} args={normalizedArgs} layout={layout} />;
   }
 
   const allImages = React.useMemo(() => result.searches.flatMap((search) => search.images), [result.searches]);
@@ -669,6 +746,33 @@ const MultiSearch = ({
   // Prevent hydration mismatches by only rendering after client-side mount
   if (!isClient) {
     return <div className="w-full space-y-3" />;
+  }
+
+  // Timeline layout: borderless query pills + inline sources list, expanded by
+  // default (the AgentTimeline node supplies the "Web Search" label + rail).
+  if (layout === 'timeline') {
+    return (
+      <div className="w-full space-y-2.5">
+        {result.searches.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {result.searches.map((search, i) => (
+              <QueryPill key={i} query={search.query} />
+            ))}
+          </div>
+        )}
+        {allResults.length > 0 && (
+          <div className="rounded-xl border border-border/60 overflow-hidden">
+            <div className="max-h-80 overflow-y-auto divide-y divide-border/20">
+              {allResults.map((r, i) => (
+                <a key={i} href={r.url} target="_blank" rel="noopener noreferrer" className="block">
+                  <SourceCard result={r} variant="row" />
+                </a>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+    );
   }
 
   return (

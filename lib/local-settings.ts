@@ -20,6 +20,8 @@ export interface ProviderApiKeys {
   groq?: string;
   xai?: string;
   mistral?: string;
+  /** Custom OpenAI-compatible endpoint (LiteLLM, OpenRouter proxy, ...). */
+  custom?: string;
   // Search / scraping providers
   exa?: string;
   firecrawl?: string;
@@ -72,6 +74,7 @@ export const PROVIDER_KEY_FIELDS: ProviderKeyField[] = [
   { id: 'groq', label: 'Groq', placeholder: 'gsk_...', prefix: 'gsk_', kind: 'model' },
   { id: 'xai', label: 'xAI / Grok', placeholder: 'xai-...', prefix: 'xai-', kind: 'model' },
   { id: 'mistral', label: 'Mistral', placeholder: 'API key', kind: 'model' },
+  { id: 'custom', label: 'Custom (OpenAI-compatible / LiteLLM)', placeholder: 'API key', kind: 'model' },
   { id: 'exa', label: 'Exa (web search)', placeholder: 'API key', kind: 'search' },
   { id: 'firecrawl', label: 'Firecrawl (web search & scraping)', placeholder: 'fc-...', prefix: 'fc-', kind: 'search' },
   { id: 'tavily', label: 'Tavily (search)', placeholder: 'tvly-...', prefix: 'tvly-', kind: 'search' },
@@ -89,6 +92,7 @@ export const KEYED_MODEL_PROVIDERS: Partial<Record<ModelProvider, ProviderKeyId>
   google: 'google',
   xai: 'xai',
   mistral: 'mistral',
+  custom: 'custom',
 };
 
 /**
@@ -102,6 +106,9 @@ export const PROVIDER_DEFAULT_API_URLS: Partial<Record<ModelProvider, string>> =
   google: 'https://generativelanguage.googleapis.com/v1beta',
   xai: 'https://api.x.ai/v1',
   mistral: 'https://api.mistral.ai/v1',
+  // No real default — the user must point this at their own endpoint
+  // (shown as the placeholder in Settings; requests fail without a URL).
+  custom: 'http://localhost:4000/v1',
 };
 
 export function getStoredProviderKeys(): ProviderApiKeys {
@@ -172,6 +179,11 @@ export interface ProviderCatalogModel {
   vision?: boolean;
   reasoning?: boolean;
   experimental?: boolean;
+  /**
+   * For custom-endpoint models: the known provider the underlying model was
+   * matched to (drives the logo and inherited capability handling).
+   */
+  mappedProvider?: ModelProvider;
 }
 
 export type ProviderModelCatalogs = Partial<Record<ModelProvider, ProviderCatalogModel[]>>;

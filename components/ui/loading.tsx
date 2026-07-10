@@ -1,4 +1,65 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+
 import { cn } from '@/lib/utils';
+
+/**
+ * Compact 3×3 dot grid whose highlight sweeps diagonally corner-to-corner.
+ * The animation lives in the `dot-shine` keyframe (app/globals.css); the
+ * per-dot delay is derived from (row + col) so the shine travels across the
+ * diagonal rather than row-by-row.
+ */
+export function NineDotLoader({ className }: { className?: string }) {
+  return (
+    <div className={cn('grid grid-cols-3 gap-[2px] w-fit', className)} aria-hidden>
+      {Array.from({ length: 9 }).map((_, i) => {
+        const row = Math.floor(i / 3);
+        const col = i % 3;
+        return (
+          <div
+            key={i}
+            className="size-[2.5px] rounded-full bg-muted-foreground"
+            style={{ animation: 'dot-shine 1.5s ease-in-out infinite', animationDelay: `${(row + col) * 0.12}s` }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+const DEFAULT_STATUS_PHRASES = ['Pulling threads together…', 'Scira is working', 'Stitching the next step…'];
+
+/**
+ * Rotating status label shown next to the loader while the agent works.
+ * Cycles through short phrases on an interval with a soft fade.
+ */
+export function AgentStatusText({
+  phrases = DEFAULT_STATUS_PHRASES,
+  intervalMs = 2400,
+  className,
+}: {
+  phrases?: string[];
+  intervalMs?: number;
+  className?: string;
+}) {
+  const [index, setIndex] = useState(0);
+
+  useEffect(() => {
+    if (phrases.length <= 1) return;
+    const id = setInterval(() => setIndex((prev) => (prev + 1) % phrases.length), intervalMs);
+    return () => clearInterval(id);
+  }, [phrases.length, intervalMs]);
+
+  return (
+    <span
+      key={index}
+      className={cn('text-sm text-muted-foreground animate-[fadeIn_0.4s_ease-in-out]', className)}
+    >
+      {phrases[index]}
+    </span>
+  );
+}
 
 export function ClassicLoader({ className, size = 'md' }: { className?: string; size?: 'xs' | 'sm' | 'md' | 'lg' }) {
   const sizeClasses = {

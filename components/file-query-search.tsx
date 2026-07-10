@@ -17,6 +17,12 @@ const Icons = {
       <path d="M20 6L9 17l-5-5" />
     </svg>
   ),
+  CircleX: ({ className }: { className?: string }) => (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
+      <circle cx="12" cy="12" r="9" />
+      <path d="M15 9l-6 6M9 9l6 6" />
+    </svg>
+  ),
 };
 
 // Types
@@ -50,30 +56,48 @@ const getFileIcon = (fileName: string) => {
   const ext = fileName.split('.').pop()?.toLowerCase() || '';
   const spreadsheetExts = ['csv', 'xlsx', 'xls'];
   const codeExts = ['json', 'xml', 'html', 'js', 'ts', 'jsx', 'tsx'];
-  
-  if (spreadsheetExts.includes(ext)) {
-    return FileSpreadsheet;
-  }
-  if (codeExts.includes(ext)) {
-    return FileCode;
-  }
+
+  if (spreadsheetExts.includes(ext)) return FileSpreadsheet;
+  if (codeExts.includes(ext)) return FileCode;
   return FileText;
 };
 
-// File Query Result Card
+// Query pill — mirrors the QueryPill in multi-search
+const QueryPill: React.FC<{ query: string; loading?: boolean }> = ({ query, loading }) => (
+  <span className="inline-flex items-center gap-1.5 shrink-0 rounded-full border border-border/60 bg-muted/20 px-2.5 py-1 text-xs text-foreground/80">
+    {loading ? (
+      <Spinner className="w-3 h-3 text-muted-foreground/60" />
+    ) : (
+      <Icons.CircleX className="w-3 h-3 text-muted-foreground/50" />
+    )}
+    {query}
+  </span>
+);
+
+// Single result row — mirrors SourceCard variant="row" in multi-search
+const FileResultRow: React.FC<{ result: FileQueryResult }> = ({ result }) => {
+  const FileIcon = getFileIcon(result.fileName);
+  return (
+    <div className="group relative flex items-center gap-2.5 px-3.5 py-2 transition-colors hover:bg-muted/10">
+      <FileIcon className="w-4 h-4 text-muted-foreground/50 shrink-0" />
+      <span className="text-sm text-foreground/90 truncate flex-1 min-w-0">{result.fileName}</span>
+      <span className="text-xs text-muted-foreground/60 shrink-0 tabular-nums text-right">
+        {(result.score * 100).toFixed(0)}%
+      </span>
+    </div>
+  );
+};
+
+// Full result card used in the default (non-timeline) expanded view
 const FileQueryResultCard: React.FC<{ result: FileQueryResult }> = ({ result }) => {
   const FileIcon = getFileIcon(result.fileName);
-
   return (
     <div className="group relative px-3.5 py-2 transition-colors hover:bg-muted/10">
       <div className="flex items-center gap-2.5">
         <FileIcon className="w-3.5 h-3.5 text-muted-foreground/50 shrink-0" />
-
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2">
-            <h3 className="text-xs font-medium text-foreground line-clamp-1 flex-1">
-              {result.fileName}
-            </h3>
+            <h3 className="text-xs font-medium text-foreground line-clamp-1 flex-1">{result.fileName}</h3>
             <span className="font-pixel text-[9px] text-muted-foreground/50 tabular-nums shrink-0 tracking-wider">
               {(result.score * 100).toFixed(0)}%
             </span>
@@ -87,10 +111,14 @@ const FileQueryResultCard: React.FC<{ result: FileQueryResult }> = ({ result }) 
   );
 };
 
-// Loading State Component
-const SearchLoadingState: React.FC<{ queries: string[]; annotations: DataQueryCompletionPart[] }> = ({ queries, annotations }) => {
+// Loading state
+const SearchLoadingState: React.FC<{
+  queries: string[];
+  annotations: DataQueryCompletionPart[];
+  layout?: 'default' | 'timeline';
+}> = ({ queries, annotations, layout = 'default' }) => {
   const [isExpanded, setIsExpanded] = useState(true);
-  
+
   const queryAnnotations = annotations.filter((a) => a.type === 'data-query_completion');
   const totalResults = queryAnnotations.reduce((sum, a) => sum + (a.data.resultsCount || 0), 0);
 
@@ -114,6 +142,41 @@ const SearchLoadingState: React.FC<{ queries: string[]; annotations: DataQueryCo
     }
   };
 
+  // Timeline layout: borderless, just pills + skeleton rows
+  if (layout === 'timeline') {
+    return (
+      <div className="w-full space-y-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {queries.length ? (
+            queries.map((query, i) => {
+              const isCompleted = queryAnnotations.some(
+                (a) => a.data.query === query && a.data.status === 'completed',
+              );
+              return <QueryPill key={i} query={query} loading={!isCompleted} />;
+            })
+          ) : (
+            <QueryPill query="Searching documents…" loading />
+          )}
+        </div>
+        <div className="rounded-xl border border-border/60 overflow-hidden divide-y divide-border/20">
+          {[...Array(3)].map((_, i) => (
+            <div key={i} className="px-3.5 py-2.5 flex items-center gap-2.5">
+              <div
+                className="w-4 h-4 rounded-sm bg-muted/40 animate-pulse shrink-0"
+                style={{ animationDelay: `${i * 100}ms` }}
+              />
+              <div
+                className="h-3 bg-muted/30 rounded animate-pulse flex-1"
+                style={{ animationDelay: `${i * 100 + 50}ms` }}
+              />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // Default layout: card with toggle header
   return (
     <div className="w-full my-3">
       <div className="rounded-xl border border-border/60 overflow-hidden bg-card/30">
@@ -144,14 +207,24 @@ const SearchLoadingState: React.FC<{ queries: string[]; annotations: DataQueryCo
             >
               {queries.length ? (
                 queries.map((query, i) => {
-                  const isCompleted = queryAnnotations.some((a) => a.data.query === query && a.data.status === 'completed');
+                  const isCompleted = queryAnnotations.some(
+                    (a) => a.data.query === query && a.data.status === 'completed',
+                  );
                   const annotation = queryAnnotations.find((a) => a.data.query === query);
                   const resultsCount = annotation?.data.resultsCount || 0;
                   return (
                     <span key={i} className="inline-flex items-center gap-1.5 text-[10px] shrink-0">
-                      {isCompleted ? <Icons.Check className="w-2.5 h-2.5 text-muted-foreground" /> : <Spinner className="w-2.5 h-2.5" />}
-                      <span className={cn('font-medium', isCompleted ? 'text-foreground' : 'text-muted-foreground')}>{query}</span>
-                      {resultsCount > 0 && <span className="text-[9px] text-muted-foreground/50 tabular-nums">({resultsCount})</span>}
+                      {isCompleted ? (
+                        <Icons.Check className="w-2.5 h-2.5 text-muted-foreground" />
+                      ) : (
+                        <Spinner className="w-2.5 h-2.5" />
+                      )}
+                      <span className={cn('font-medium', isCompleted ? 'text-foreground' : 'text-muted-foreground')}>
+                        {query}
+                      </span>
+                      {resultsCount > 0 && (
+                        <span className="text-[9px] text-muted-foreground/50 tabular-nums">({resultsCount})</span>
+                      )}
                       {i < queries.length - 1 && <span className="text-muted-foreground/30 ml-1">/</span>}
                     </span>
                   );
@@ -169,8 +242,14 @@ const SearchLoadingState: React.FC<{ queries: string[]; annotations: DataQueryCo
                 <div key={i} className="px-3.5 py-2 flex items-center gap-2.5">
                   <FileText className="h-3.5 w-3.5 text-muted-foreground/20 shrink-0 animate-pulse" />
                   <div className="flex-1 space-y-1">
-                    <div className="h-3 bg-muted/30 rounded animate-pulse w-3/4" style={{ animationDelay: `${i * 100}ms` }} />
-                    <div className="h-2 bg-muted/20 rounded animate-pulse w-1/2" style={{ animationDelay: `${i * 100 + 50}ms` }} />
+                    <div
+                      className="h-3 bg-muted/30 rounded animate-pulse w-3/4"
+                      style={{ animationDelay: `${i * 100}ms` }}
+                    />
+                    <div
+                      className="h-2 bg-muted/20 rounded animate-pulse w-1/2"
+                      style={{ animationDelay: `${i * 100 + 50}ms` }}
+                    />
                   </div>
                 </div>
               ))}
@@ -187,7 +266,8 @@ const FileQuerySearch: React.FC<{
   result: FileQuerySearchResponse | null;
   args: FileQuerySearchArgs;
   annotations?: DataQueryCompletionPart[];
-}> = ({ result, args: _args, annotations = [] }) => {
+  layout?: 'default' | 'timeline';
+}> = ({ result, args: _args, annotations = [], layout = 'default' }) => {
   const [isExpanded, setIsExpanded] = useState(false);
 
   const normalizedQueries = useMemo(() => {
@@ -196,17 +276,17 @@ const FileQuerySearch: React.FC<{
   }, [_args?.queries]);
 
   if (!result) {
-    return <SearchLoadingState queries={normalizedQueries} annotations={annotations} />;
+    return <SearchLoadingState queries={normalizedQueries} annotations={annotations} layout={layout} />;
   }
 
   const { success, error, searches = [], totalResults: propTotalResults, filesSearched = [] } = result;
   const totalResults = propTotalResults ?? searches.reduce((sum, s) => sum + s.results.length, 0);
-  const allResults = searches.flatMap((s) => s.results);
+  const allResults = searches.flatMap((s) => s.results).sort((a, b) => b.score - a.score);
 
   // Error state
   if (!success) {
     return (
-      <div className="w-full my-3">
+      <div className={cn('w-full', layout === 'default' && 'my-3')}>
         <div className="rounded-xl border border-destructive/20 overflow-hidden bg-destructive/5">
           <div className="px-4 py-2.5 flex items-center gap-2">
             <FileText className="h-3.5 w-3.5 text-destructive" />
@@ -220,7 +300,36 @@ const FileQuerySearch: React.FC<{
     );
   }
 
-  // Empty results
+  // Timeline layout: query pills + results list (or "no results" note), no card wrapper
+  if (layout === 'timeline') {
+    return (
+      <div className="w-full space-y-2.5">
+        {searches.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {searches.map((s, i) => (
+              <QueryPill key={i} query={s.query} />
+            ))}
+          </div>
+        )}
+        {allResults.length > 0 ? (
+          <div className="rounded-xl border border-border/60 overflow-hidden">
+            <div className="max-h-80 overflow-y-auto divide-y divide-border/20">
+              {allResults.map((r, i) => (
+                <FileResultRow key={i} result={r} />
+              ))}
+            </div>
+          </div>
+        ) : (
+          <p className="text-xs text-muted-foreground/60">
+            No relevant content found
+            {filesSearched.length > 0 && ` in ${filesSearched.length} file${filesSearched.length !== 1 ? 's' : ''}`}
+          </p>
+        )}
+      </div>
+    );
+  }
+
+  // Default layout — empty results
   if (totalResults === 0) {
     const queryText = searches.map((s) => s.query).join(', ');
     return (
@@ -242,7 +351,7 @@ const FileQuerySearch: React.FC<{
     );
   }
 
-  // Success with results
+  // Default layout — success with results
   return (
     <div className="w-full my-3">
       <div className="rounded-xl border border-border/60 overflow-hidden bg-card/30">
@@ -285,11 +394,9 @@ const FileQuerySearch: React.FC<{
 
             {/* Results list */}
             <div className="max-h-80 overflow-y-auto divide-y divide-border/20">
-              {allResults
-                .sort((a, b) => b.score - a.score)
-                .map((result, index) => (
-                  <FileQueryResultCard key={index} result={result} />
-                ))}
+              {allResults.map((result, index) => (
+                <FileQueryResultCard key={index} result={result} />
+              ))}
             </div>
           </div>
         )}

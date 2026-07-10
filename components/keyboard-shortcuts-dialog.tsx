@@ -115,7 +115,7 @@ export function KeyboardShortcutsDialog({ open, onOpenChange }: KeyboardShortcut
         },
         {
           keys: ['/'],
-          description: 'Switch search mode (Extreme agent, Apps, Canvas…)',
+          description: 'Switch search mode (Research agent, Apps, Canvas…)',
           context: 'Chat Input',
         },
         {

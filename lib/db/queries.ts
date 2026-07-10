@@ -20,6 +20,10 @@ import {
   lookout,
   userMcpServer,
   buildSession,
+  project,
+  projectFile,
+  type Project,
+  type ProjectFile,
 } from './schema';
 import { ChatSDKError } from '../errors';
 import { db, maindb } from './index';
@@ -284,10 +288,10 @@ export async function getRecentChatsByUserId({ userId, limit = 8 }: { userId: st
 
 // Lightweight version that only fetches id and userId for ownership validation - cached per request
 export const getChatByIdForValidation = cache(
-  async ({ id }: { id: string }): Promise<{ id: string; userId: string } | null> => {
+  async ({ id }: { id: string }): Promise<{ id: string; userId: string; projectId: string | null } | null> => {
     try {
       const [selectedChat] = await maindb
-        .select({ id: chat.id, userId: chat.userId })
+        .select({ id: chat.id, userId: chat.userId, projectId: chat.projectId })
         .from(chat)
         .where(eq(chat.id, id))
         .limit(1);
@@ -573,20 +577,23 @@ export async function saveNewChatWithStream({
   title,
   visibility,
   streamId,
+  projectId,
 }: {
   chatId: string;
   userId: string;
   title: string;
   visibility: 'public' | 'private';
   streamId: string;
+  projectId?: string | null;
 }) {
   const now = new Date();
   const safeVisibility: 'public' | 'private' = visibility === 'public' ? 'public' : 'private';
+  const safeProjectId = projectId ?? null;
   try {
     await maindb.execute(
       sql`WITH new_chat AS (
-        INSERT INTO "chat" (id, "userId", title, visibility, created_at, updated_at)
-        VALUES (${chatId}, ${userId}, ${title}, ${safeVisibility}, ${now}, ${now})
+        INSERT INTO "chat" (id, "userId", title, visibility, created_at, updated_at, project_id)
+        VALUES (${chatId}, ${userId}, ${title}, ${safeVisibility}, ${now}, ${now}, ${safeProjectId})
         RETURNING id
       )
       INSERT INTO "stream" (id, "chatId", "createdAt")
@@ -595,9 +602,15 @@ export async function saveNewChatWithStream({
   } catch (error) {
     console.error('[saveNewChatWithStream] DB error:', error);
     // Fallback: two sequential inserts
-    await maindb
-      .insert(chat)
-      .values({ id: chatId, userId, title, visibility: safeVisibility, createdAt: now, updatedAt: now });
+    await maindb.insert(chat).values({
+      id: chatId,
+      userId,
+      title,
+      visibility: safeVisibility,
+      createdAt: now,
+      updatedAt: now,
+      projectId: safeProjectId,
+    });
     await maindb.insert(stream).values({ id: streamId, chatId, createdAt: now });
   }
 }
@@ -1219,6 +1232,7 @@ export async function upsertUserPreferences({
     'scira-preferred-models'?: string[];
     'scira-visible-modes'?: string[];
     'scira-task-model'?: string;
+    'scira-judge-model'?: string;
     'scira-provider-settings'?: ProviderSettingsMap;
     'scira-provider-model-catalogs'?: ProviderModelCatalogs;
   }>;
@@ -1878,5 +1892,202 @@ export async function getBuildSessionsByUserId({ userId, limit = 20 }: { userId:
   } catch (error) {
     console.error('Failed to get agent sessions:', error);
     return [];
+  }
+}
+
+// ─── Projects ────────────────────────────────────────────────────────────────
+
+export async function createProject({
+  userId,
+  name,
+  description,
+  instructions,
+}: {
+  userId: string;
+  name: string;
+  description?: string | null;
+  instructions?: string | null;
+}): Promise<Project> {
+  try {
+    const [created] = await maindb
+      .insert(project)
+      .values({ userId, name, description: description ?? null, instructions: instructions ?? null })
+      .returning();
+    return created;
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to create project');
+  }
+}
+
+export async function getProjectsByUserId({ userId }: { userId: string }): Promise<
+  Array<Project & { chatCount: number; fileCount: number }>
+> {
+  try {
+    const rows = await maindb
+      .select({
+        project: project,
+        chatCount: sql<number>`(SELECT count(*)::int FROM "chat" c WHERE c.project_id = ${project.id})`,
+        fileCount: sql<number>`(SELECT count(*)::int FROM "project_file" f WHERE f.project_id = ${project.id})`,
+      })
+      .from(project)
+      .where(eq(project.userId, userId))
+      .orderBy(desc(project.updatedAt));
+    return rows.map((row) => ({ ...row.project, chatCount: row.chatCount, fileCount: row.fileCount }));
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to get projects');
+  }
+}
+
+export async function getProjectById({ id, userId }: { id: string; userId: string }): Promise<Project | null> {
+  try {
+    const [row] = await maindb
+      .select()
+      .from(project)
+      .where(and(eq(project.id, id), eq(project.userId, userId)))
+      .limit(1);
+    return row ?? null;
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to get project');
+  }
+}
+
+export async function updateProject({
+  id,
+  userId,
+  name,
+  description,
+  instructions,
+}: {
+  id: string;
+  userId: string;
+  name?: string;
+  description?: string | null;
+  instructions?: string | null;
+}): Promise<Project | null> {
+  try {
+    const [updated] = await maindb
+      .update(project)
+      .set({
+        ...(name !== undefined ? { name } : {}),
+        ...(description !== undefined ? { description } : {}),
+        ...(instructions !== undefined ? { instructions } : {}),
+        updatedAt: new Date(),
+      })
+      .where(and(eq(project.id, id), eq(project.userId, userId)))
+      .returning();
+    return updated ?? null;
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to update project');
+  }
+}
+
+export async function deleteProject({ id, userId }: { id: string; userId: string }): Promise<boolean> {
+  try {
+    // Chats keep existing (project_id is set null via FK); files cascade.
+    const deleted = await maindb
+      .delete(project)
+      .where(and(eq(project.id, id), eq(project.userId, userId)))
+      .returning({ id: project.id });
+    return deleted.length > 0;
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to delete project');
+  }
+}
+
+export async function addProjectFile({
+  projectId,
+  userId,
+  fileName,
+  url,
+  mediaType,
+  size,
+}: {
+  projectId: string;
+  userId: string;
+  fileName: string;
+  url: string;
+  mediaType?: string | null;
+  size?: number | null;
+}): Promise<ProjectFile> {
+  try {
+    const [created] = await maindb
+      .insert(projectFile)
+      .values({ projectId, userId, fileName, url, mediaType: mediaType ?? null, size: size ?? null })
+      .returning();
+    return created;
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to add project file');
+  }
+}
+
+export async function getProjectFiles({ projectId }: { projectId: string }): Promise<ProjectFile[]> {
+  try {
+    return await maindb
+      .select()
+      .from(projectFile)
+      .where(eq(projectFile.projectId, projectId))
+      .orderBy(desc(projectFile.createdAt));
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to get project files');
+  }
+}
+
+export async function deleteProjectFile({ id, userId }: { id: string; userId: string }): Promise<ProjectFile | null> {
+  try {
+    const [deleted] = await maindb
+      .delete(projectFile)
+      .where(and(eq(projectFile.id, id), eq(projectFile.userId, userId)))
+      .returning();
+    return deleted ?? null;
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to delete project file');
+  }
+}
+
+export async function getChatsByProjectId({
+  projectId,
+  userId,
+  limit = 50,
+}: {
+  projectId: string;
+  userId: string;
+  limit?: number;
+}) {
+  try {
+    return await maindb
+      .select({
+        id: chat.id,
+        title: chat.title,
+        createdAt: chat.createdAt,
+        updatedAt: chat.updatedAt,
+        visibility: chat.visibility,
+      })
+      .from(chat)
+      .where(and(eq(chat.projectId, projectId), eq(chat.userId, userId)))
+      .orderBy(desc(chat.updatedAt))
+      .limit(limit);
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to get project chats');
+  }
+}
+
+export async function updateChatProject({
+  chatId,
+  userId,
+  projectId,
+}: {
+  chatId: string;
+  userId: string;
+  projectId: string | null;
+}): Promise<boolean> {
+  try {
+    const updated = await maindb
+      .update(chat)
+      .set({ projectId, updatedAt: new Date() })
+      .where(and(eq(chat.id, chatId), eq(chat.userId, userId)))
+      .returning({ id: chat.id });
+    return updated.length > 0;
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to move chat to project');
   }
 }

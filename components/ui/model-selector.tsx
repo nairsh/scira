@@ -10,6 +10,7 @@ import {
   requiresMaxSubscription,
   PROVIDERS,
   getModelProvider,
+  isCustomModel,
   type ModelProvider,
 } from '@/ai/models';
 import { LockIcon, Eye, Brain, FilePdf } from '@phosphor-icons/react';
@@ -38,6 +39,10 @@ const NVIDIA = (props: SVGProps<SVGSVGElement>) => (
     />
   </svg>
 );
+
+function getCredentialProvider(model: Pick<Model, 'value' | 'label' | 'provider'>): ModelProvider {
+  return isCustomModel(model.value) ? 'custom' : model.provider || getModelProvider(model.value, model.label);
+}
 
 // Provider Icon Component - matches form-component.tsx exactly
 export const ProviderIcon = ({
@@ -242,6 +247,8 @@ export const ProviderIcon = ({
       );
     case 'nvidia':
       return <NVIDIA {...iconProps} />;
+    case 'custom':
+      return <Cpu {...iconProps} />;
     default:
       return (
         <svg {...iconProps} viewBox="0 0 24 24" fill="currentColor">
@@ -503,8 +510,9 @@ export function ModelSelectorDialog({
             const needsMax = requiresMaxSubscription(model.value) && !isMaxUser;
             if (needsAuth || needsPro || needsMax) return;
             const provider = model.provider || getModelProvider(model.value, model.label);
-            if (!isModelProviderConfigured(provider)) {
-              notifyMissingKey(PROVIDERS[provider].name);
+            const credentialProvider = getCredentialProvider(model);
+            if (!isModelProviderConfigured(credentialProvider)) {
+              notifyMissingKey(PROVIDERS[credentialProvider].name);
               return;
             }
             onModelSelect(model.value);
@@ -545,7 +553,8 @@ export function ModelSelectorDialog({
     const requiresMax = requiresMaxSubscription(model.value) && !isMaxUser;
     const isLocked = requiresAuth || requiresPro || requiresMax;
     const modelProvider = model.provider || getModelProvider(model.value, model.label);
-    const needsApiKey = !isLocked && !isModelProviderConfigured(modelProvider);
+    const credentialProvider = getCredentialProvider(model);
+    const needsApiKey = !isLocked && !isModelProviderConfigured(credentialProvider);
     const isSelected = selectedModel === model.value;
     const isAutoRouter = model.value === 'scira-auto';
     const isFocused = focusedIndex === index;
@@ -553,7 +562,7 @@ export function ModelSelectorDialog({
     const handleClick = () => {
       if (isLocked) return;
       if (needsApiKey) {
-        notifyMissingKey(PROVIDERS[modelProvider].name);
+        notifyMissingKey(PROVIDERS[credentialProvider].name);
         return;
       }
       onModelSelect(model.value);

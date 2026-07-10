@@ -3,6 +3,7 @@ import { Message } from '@/components/message';
 import { DataUIPart, isToolUIPart } from 'ai';
 import { EnhancedErrorDisplay } from '@/components/message';
 import { MessagePartRenderer } from '@/components/message-parts';
+import { NineDotLoader, AgentStatusText } from '@/components/ui/loading';
 // import { SciraLogoHeader } from '@/components/scira-logo-header';
 import { deleteTrailingMessages } from '@/app/actions';
 import { Attachment, ChatMessage, CustomUIDataTypes } from '@/lib/types';
@@ -144,7 +145,8 @@ const Messages: React.FC<MessagesProps> = ({
         (part: ChatMessage['parts'][number]) => part.type === 'text' && part.text && part.text.trim() !== '',
       );
       const hasToolInvocations = parts.some((part: ChatMessage['parts'][number]) => isToolUIPart(part));
-      const hasVisibleContent = hasVisibleText || hasToolInvocations;
+      const hasCouncilContent = parts.some((part: ChatMessage['parts'][number]) => part.type === 'data-council');
+      const hasVisibleContent = hasVisibleText || hasToolInvocations || hasCouncilContent;
 
       // If there is no visible content at all, consider the response missing
       if (!hasVisibleContent) {
@@ -435,15 +437,9 @@ const Messages: React.FC<MessagesProps> = ({
         >
           <div className="w-full m-0! p-0!">
             {/* <SciraLogoHeader /> */}
-            <div className="grid grid-cols-3 gap-[3px] mt-5 ml-2 w-fit">
-              {Array.from({ length: 9 }).map((_, i) => (
-                // A white "shine" sweeps dot-by-dot across the grid (see dot-shine keyframe).
-                <div
-                  key={i}
-                  className="size-[3px] rounded-full bg-muted-foreground"
-                  style={{ animation: 'dot-shine 1.4s ease-in-out infinite', animationDelay: `${i * 0.13}s` }}
-                />
-              ))}
+            <div className="flex items-center gap-2.5 mt-5 ml-2">
+              <NineDotLoader />
+              <AgentStatusText />
             </div>
           </div>
         </div>

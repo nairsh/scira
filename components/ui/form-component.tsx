@@ -14,12 +14,14 @@ import { Textarea } from '../ui/textarea';
 import {
   models,
   type Model,
+  type ReasoningEffortPreference,
   requiresAuthentication,
   requiresProSubscription,
   requiresMaxSubscription,
   hasVisionSupport,
   hasPdfSupport,
   hasReasoningSupport,
+  getReasoningEffortOptions,
   getAcceptedFileTypes,
   shouldBypassRateLimits,
   isModelRestrictedInRegion,
@@ -28,6 +30,7 @@ import {
   PROVIDERS,
   getModelProvider,
   getModelConfig,
+  isCustomModel,
   type ModelProvider,
 } from '@/ai/models';
 import {
@@ -81,7 +84,7 @@ import { AppsIcon } from '@/components/icons/apps-icon';
 import { SarvamLogo } from '@/components/logos/sarvam-logo';
 import type { SVGProps } from 'react';
 import { UseChatHelpers } from '@ai-sdk/react';
-import { ChatMessage } from '@/lib/types';
+import { ChatMessage, type CouncilModelChoice } from '@/lib/types';
 import { useLocation } from '@/hooks/use-location';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { useSyncedPreferences } from '@/hooks/use-synced-preferences';
@@ -108,6 +111,10 @@ const NVIDIA = (props: SVGProps<SVGSVGElement>) => (
     />
   </svg>
 );
+
+function getCredentialProvider(model: Pick<Model, 'value' | 'label' | 'provider'>): ModelProvider {
+  return isCustomModel(model.value) ? 'custom' : model.provider || getModelProvider(model.value, model.label);
+}
 
 function FlexibleIcon({
   icon,
@@ -342,6 +349,14 @@ const ProviderIcon = ({
       );
     case 'nvidia':
       return <NVIDIA {...iconProps} />;
+    case 'custom':
+      return (
+        <svg {...iconProps} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+          <rect x="4" y="4" width="16" height="16" rx="2" />
+          <rect x="9" y="9" width="6" height="6" />
+          <path d="M9 1v3M15 1v3M9 20v3M15 20v3M1 9h3M1 15h3M20 9h3M20 15h3" />
+        </svg>
+      );
     default:
       return (
         <svg {...iconProps} viewBox="0 0 24 24" fill="currentColor">
@@ -375,6 +390,7 @@ const PROVIDER_ORDER: (ModelProvider | 'all')[] = [
   'xiaomi',
   'kwaipilot',
   'stepfun',
+  'custom',
 ];
 
 let modelUpgradeDialogModelValueCache: string | null = null;
@@ -421,6 +437,9 @@ interface ModelSwitcherProps {
   selectedGroup: SearchGroupId;
   autoRoutedModel?: { model: string; route: string } | null;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
+  multiSelectModels?: CouncilModelChoice[];
+  setMultiSelectModels?: (models: CouncilModelChoice[]) => void;
+  maxMultiSelectModels?: number;
 }
 
 const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
@@ -436,7 +455,11 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
     selectedGroup,
     autoRoutedModel,
     inputRef: externalInputRef,
+    multiSelectModels,
+    setMultiSelectModels,
+    maxMultiSelectModels = 4,
   }) => {
+    const isMultiSelectMode = Boolean(multiSelectModels && setMultiSelectModels);
     const isProUser = useMemo(() => Boolean(user?.isProUser), [user?.isProUser]);
     const isMaxUser = useMemo(() => Boolean(user?.isMaxUser), [user?.isMaxUser]);
 
@@ -558,6 +581,10 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
 
     // Preferred models: only show these in the picker (empty = show all)
     const [preferredModels, setPreferredModels] = useSyncedPreferences<string[]>('scira-preferred-models', []);
+    const multiSelectedByModel = useMemo(
+      () => new Map((multiSelectModels || []).map((choice) => [choice.model, choice])),
+      [multiSelectModels],
+    );
 
     const normalizeText = useCallback((input: string): string => {
       return input
@@ -824,7 +851,7 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
       const query = searchQuery.trim();
       if (!query) return null;
       const preferredSet = new Set(preferredModels || []);
-      const scored = availableModels
+      const scored = filteredModels
         .map((m) => ({ model: m, score: computeScore(m.value, query) }))
         .filter((x) => x.score > 0);
 
@@ -845,9 +872,8 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
         if (bStarts !== aStarts) return bStarts - aStarts;
         return a.model.label.localeCompare(b.model.label);
       });
-
       return scored.map((s) => s.model);
-    }, [availableModels, searchQuery, computeScore, normalizeText, preferredModels]);
+    }, [filteredModels, searchQuery, computeScore, normalizeText, preferredModels]);
 
     const sortedModels = useMemo(() => visibleModelsForList, [visibleModelsForList]);
 
@@ -998,10 +1024,10 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
           return;
         }
 
-        const provider = model.provider || getModelProvider(model.value, model.label);
-        if (!isModelProviderConfigured(provider)) {
+        const credentialProvider = getCredentialProvider(model);
+        if (!isModelProviderConfigured(credentialProvider)) {
           haptics.trigger('warning');
-          notifyMissingKey(PROVIDERS[provider].name);
+          notifyMissingKey(PROVIDERS[credentialProvider].name);
           return;
         }
 
@@ -1025,6 +1051,30 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
         isModelProviderConfigured,
         notifyMissingKey,
       ],
+    );
+
+    const handleMultiModelToggle = useCallback(
+      (model: (typeof models)[0]) => {
+        if (!multiSelectModels || !setMultiSelectModels) return;
+        haptics.trigger('selection');
+
+        if (multiSelectedByModel.has(model.value)) {
+          setMultiSelectModels(multiSelectModels.filter((choice) => choice.model !== model.value));
+          return;
+        }
+
+        if (multiSelectModels.length >= maxMultiSelectModels) {
+          haptics.trigger('warning');
+          sileo.error({ title: `Model council supports up to ${maxMultiSelectModels} models` });
+          return;
+        }
+
+        setMultiSelectModels([
+          ...multiSelectModels,
+          { model: model.value, reasoning: false, label: model.label },
+        ]);
+      },
+      [haptics, maxMultiSelectModels, multiSelectModels, multiSelectedByModel, setMultiSelectModels],
     );
 
     // Get providers that have models in the current filtered set
@@ -1151,14 +1201,18 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
                 return;
               }
 
-              const provider = model.provider || getModelProvider(model.value, model.label);
-              if (!isModelProviderConfigured(provider)) {
-                notifyMissingKey(PROVIDERS[provider].name);
+              const credentialProvider = getCredentialProvider(model);
+              if (!isModelProviderConfigured(credentialProvider)) {
+                notifyMissingKey(PROVIDERS[credentialProvider].name);
                 return;
               }
 
-              handleModelChange(model.value);
-              setOpen(false);
+              if (isMultiSelectMode) {
+                handleMultiModelToggle(model);
+              } else {
+                handleModelChange(model.value);
+                setOpen(false);
+              }
             }
             break;
           }
@@ -1182,6 +1236,8 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
         isMaxUser,
         isSubscriptionLoading,
         handleModelChange,
+        handleMultiModelToggle,
+        isMultiSelectMode,
         activeProviders,
         selectedProvider,
         isModelProviderConfigured,
@@ -1196,8 +1252,9 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
       const requiresPro = requiresProSubscription(model.value) && !isProUser;
       const isLocked = requiresAuth || requiresPro || requiresMax;
       const modelProvider = model.provider || getModelProvider(model.value, model.label);
-      const needsApiKey = !isLocked && !isModelProviderConfigured(modelProvider);
-      const isSelected = selectedModel === model.value;
+      const credentialProvider = getCredentialProvider(model);
+      const needsApiKey = !isLocked && !isModelProviderConfigured(credentialProvider);
+      const isSelected = isMultiSelectMode ? multiSelectedByModel.has(model.value) : selectedModel === model.value;
       const isAutoRouter = model.value === 'scira-auto';
       const isFocused = focusedIndex === index;
 
@@ -1223,12 +1280,16 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
         }
 
         if (needsApiKey) {
-          notifyMissingKey(PROVIDERS[modelProvider].name);
+          notifyMissingKey(PROVIDERS[credentialProvider].name);
           return;
         }
 
-        handleModelChange(model.value);
-        setOpen(false);
+        if (isMultiSelectMode) {
+          handleMultiModelToggle(model);
+        } else {
+          handleModelChange(model.value);
+          setOpen(false);
+        }
       };
 
       return (
@@ -1578,6 +1639,13 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
     // Common trigger button component
     const currentModelProvider =
       currentModel?.provider || (currentModel ? getModelProvider(currentModel.value, currentModel.label) : undefined);
+    const multiSelectedModels = useMemo(
+      () =>
+        (multiSelectModels || [])
+          .map((choice) => availableModels.find((model) => model.value === choice.model) || getModelConfig(choice.model))
+          .filter(Boolean) as Array<Pick<Model, 'value' | 'label' | 'provider'>>,
+      [availableModels, multiSelectModels],
+    );
 
     const TriggerButton = React.forwardRef<
       React.ComponentRef<typeof Button>,
@@ -1603,7 +1671,26 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
         <ProcessorIcon size={16} className="sm:hidden block" />
 
         {/* Desktop: show provider icon + label */}
-        {selectedModel === 'scira-auto' ? (
+        {isMultiSelectMode ? (
+          <div className="items-center -space-x-1 sm:flex hidden">
+            {multiSelectedModels.length === 0 ? (
+              <AgentNetworkIcon width={14} height={14} className="text-foreground/70" />
+            ) : (
+              multiSelectedModels.slice(0, maxMultiSelectModels).map((model) => (
+                <span
+                  key={model.value}
+                  className="flex items-center justify-center size-5 rounded-full bg-background border border-border/60"
+                  title={model.label}
+                >
+                  <ProviderIcon
+                    provider={model.provider || getModelProvider(model.value, model.label)}
+                    size={11}
+                  />
+                </span>
+              ))
+            )}
+          </div>
+        ) : selectedModel === 'scira-auto' ? (
           <>
             <span className="text-[13px] font-medium sm:hidden">Auto</span>
             {autoRoutedModel ? (
@@ -1799,7 +1886,7 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
                   : [
                       { title: 'All standard AI models', desc: 'GPT-5.2, Gemini 3.1, Grok 4.1' },
                       { title: 'Unlimited searches', desc: 'No daily limits' },
-                      { title: 'Extreme research', desc: 'Multi-step deep analysis' },
+                      { title: 'Research agent', desc: 'Multi-step deep analysis' },
                       { title: 'Voice mode', desc: 'Hands-free conversations' },
                       { title: 'XQL', desc: 'Natural language X search' },
                       { title: 'Lookout', desc: 'Scheduled monitoring' },
@@ -1947,10 +2034,10 @@ const ReasoningEffortControl: React.FC<ReasoningEffortControlProps> = React.memo
     const haptics = useWebHaptics();
     const targetModel = selectedModel === 'scira-auto' ? autoRoutedModel?.model ?? selectedModel : selectedModel;
     const reasoningSupported = selectedModel === 'scira-auto' || hasReasoningSupport(targetModel);
-    const selectedOption =
-      REASONING_EFFORT_OPTIONS.find((option) => option.value === reasoningEffort) ?? REASONING_EFFORT_OPTIONS[2]!;
+    const reasoningOptions = useMemo(() => getReasoningEffortOptions(targetModel), [targetModel]);
+    const selectedOption = reasoningOptions.find((option) => option.value === reasoningEffort) ?? reasoningOptions[0]!;
     const triggerLabel = `Effort ${selectedOption.label}`;
-    const selectedIndex = REASONING_EFFORT_OPTIONS.findIndex((option) => option.value === selectedOption.value);
+    const selectedIndex = reasoningOptions.findIndex((option) => option.value === selectedOption.value);
 
     const handleOpenChange = useCallback(
       (nextOpen: boolean) => {
@@ -1969,13 +2056,13 @@ const ReasoningEffortControl: React.FC<ReasoningEffortControlProps> = React.memo
     const setOptionByIndex = useCallback(
       (index: number) => {
         if (!reasoningSupported) return;
-        const boundedIndex = Math.max(0, Math.min(REASONING_EFFORT_OPTIONS.length - 1, index));
-        const nextOption = REASONING_EFFORT_OPTIONS[boundedIndex];
+        const boundedIndex = Math.max(0, Math.min(reasoningOptions.length - 1, index));
+        const nextOption = reasoningOptions[boundedIndex];
         if (!nextOption) return;
         haptics.trigger('selection');
         setReasoningEffort(nextOption.value);
       },
-      [haptics, reasoningSupported, setReasoningEffort],
+      [haptics, reasoningOptions, reasoningSupported, setReasoningEffort],
     );
 
     const handleSliderPointerDown = useCallback(
@@ -1986,7 +2073,7 @@ const ReasoningEffortControl: React.FC<ReasoningEffortControlProps> = React.memo
           const rect = sliderRef.current?.getBoundingClientRect();
           if (!rect) return;
           const ratio = Math.min(Math.max((clientX - rect.left) / rect.width, 0), 1);
-          const index = Math.round(ratio * (REASONING_EFFORT_OPTIONS.length - 1));
+          const index = Math.round(ratio * (reasoningOptions.length - 1));
           setOptionByIndex(index);
         };
 
@@ -2001,60 +2088,80 @@ const ReasoningEffortControl: React.FC<ReasoningEffortControlProps> = React.memo
         window.addEventListener('pointermove', handleMove);
         window.addEventListener('pointerup', handleUp, { once: true });
       },
-      [reasoningSupported, setOptionByIndex],
+      [reasoningOptions.length, reasoningSupported, setOptionByIndex],
     );
 
     const content = (
-      <div className="w-[18rem] rounded-[1.3rem] border border-border/70 bg-popover/95 p-3.5 shadow-none backdrop-blur-xl">
-        <div className="flex items-center justify-between gap-3">
-          <div className="text-[0.95rem] font-medium tracking-tight">{triggerLabel}</div>
+      <div className="w-[12.5rem] rounded-xl border border-border/60 bg-popover p-2.5 shadow-lg">
+        <div className="flex items-start justify-between gap-1.5">
+          <div className="flex items-center gap-1 text-[13px] font-medium leading-none tracking-tight text-foreground">
+            <span className="font-normal text-muted-foreground">Effort</span>
+            <span className="relative inline-flex h-[13px] items-center overflow-hidden">
+              <AnimatePresence mode="popLayout" initial={false}>
+                <motion.span
+                  key={selectedOption.value}
+                  initial={{ y: '100%', opacity: 0 }}
+                  animate={{ y: '0%', opacity: 1 }}
+                  exit={{ y: '-100%', opacity: 0 }}
+                  transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+                  className="inline-block whitespace-nowrap"
+                >
+                  {selectedOption.label}
+                </motion.span>
+              </AnimatePresence>
+            </span>
+          </div>
           <button
             type="button"
-            className="flex size-6 items-center justify-center rounded-full border border-border/70 text-muted-foreground"
+            className="flex size-4 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:text-foreground"
             aria-label="Reasoning effort help"
           >
-            <CircleHelp className="size-3.5" />
+            <CircleHelp className="size-2.5" />
           </button>
         </div>
 
-        <div className="mt-3 flex items-center justify-between text-sm text-muted-foreground">
+        <div className="mt-2 flex items-center justify-between text-[11px] text-muted-foreground">
           <span>Faster</span>
           <span>Smarter</span>
         </div>
 
-        <div className="mt-2 rounded-2xl bg-black/35 px-3 py-2.5">
+        <div
+          className={cn(
+            'relative mt-1 h-7 overflow-hidden rounded-lg bg-muted',
+            !reasoningSupported && 'opacity-70',
+          )}
+        >
           <div
             ref={sliderRef}
-            className={cn('relative h-8 touch-none', !reasoningSupported && 'opacity-50')}
+            className="absolute inset-x-3 inset-y-0 touch-none"
             onPointerDown={handleSliderPointerDown}
             role="slider"
             aria-disabled={!reasoningSupported}
             aria-valuemin={0}
-            aria-valuemax={REASONING_EFFORT_OPTIONS.length - 1}
+            aria-valuemax={reasoningOptions.length - 1}
             aria-valuenow={selectedIndex}
             aria-label="Reasoning effort"
           >
-            <div className="absolute inset-x-2 top-1/2 h-px -translate-y-1/2 bg-white/12" />
             <div
-              className="absolute top-1/2 h-8 w-7 -translate-y-1/2 rounded-[0.85rem] bg-stone-300 shadow-[0_1px_0_rgba(255,255,255,0.15)] transition-[left] duration-150"
+              className="absolute top-1/2 z-0 size-5 -translate-y-1/2 rounded-md bg-foreground/90 shadow-[0_1px_2px_rgba(0,0,0,0.15)] transition-[left] duration-150"
               style={{
-                left: `calc(${(selectedIndex / (REASONING_EFFORT_OPTIONS.length - 1)) * 100}% - 0.875rem)`,
+                left: `calc(${(selectedIndex / Math.max(reasoningOptions.length - 1, 1)) * 100}% - 0.625rem)`,
               }}
             />
-            {REASONING_EFFORT_OPTIONS.map((option, index) => (
+            {reasoningOptions.map((option, index) => (
               <button
                 key={option.value}
                 type="button"
                 disabled={!reasoningSupported}
                 onClick={() => setOptionByIndex(index)}
-                className="absolute top-1/2 h-8 w-7 -translate-x-1/2 -translate-y-1/2"
-                style={{ left: `${(index / (REASONING_EFFORT_OPTIONS.length - 1)) * 100}%` }}
+                className="absolute top-1/2 z-10 flex h-7 w-5 -translate-x-1/2 -translate-y-1/2 items-center justify-center"
+                style={{ left: `${(index / Math.max(reasoningOptions.length - 1, 1)) * 100}%` }}
                 aria-label={`Reasoning effort ${option.label}`}
               >
                 <span
                   className={cn(
-                    'mx-auto block size-1.5 rounded-full bg-white/30 transition-colors',
-                    option.value === reasoningEffort && 'bg-violet-400',
+                    'block size-1.5 rounded-full bg-muted-foreground/40 transition-colors',
+                    option.value === reasoningEffort && 'opacity-0',
                   )}
                 />
               </button>
@@ -2062,7 +2169,9 @@ const ReasoningEffortControl: React.FC<ReasoningEffortControlProps> = React.memo
           </div>
         </div>
         {!reasoningSupported && (
-          <div className="mt-2 text-[11px] text-muted-foreground">This model does not support adjustable reasoning.</div>
+          <div className="mt-2 text-[11px] leading-snug text-muted-foreground">
+            This model does not support adjustable reasoning.
+          </div>
         )}
       </div>
     );
@@ -2386,6 +2495,8 @@ interface UploadingAttachment {
   progress: number;
 }
 
+const MAX_COUNCIL_MODELS = 4;
+
 interface FormComponentProps {
   input: string;
   setInput: (input: string) => void;
@@ -2401,8 +2512,8 @@ interface FormComponentProps {
   sendMessage: UseChatHelpers<ChatMessage>['sendMessage'];
   selectedModel: string;
   setSelectedModel: (value: string) => void;
-  reasoningEffort: 'auto' | 'off' | 'low' | 'medium' | 'high';
-  setReasoningEffort: (value: 'auto' | 'off' | 'low' | 'medium' | 'high') => void;
+  reasoningEffort: ReasoningEffortPreference;
+  setReasoningEffort: (value: ReasoningEffortPreference) => void;
   resetSuggestedQuestions: () => void;
   lastSubmittedQueryRef: React.RefObject<string>;
   selectedGroup: SearchGroupId;
@@ -2421,6 +2532,8 @@ interface FormComponentProps {
   setIsTemporaryChatEnabled: (value: boolean | ((prev: boolean) => boolean)) => void;
   isMultiAgentModeEnabled?: boolean;
   setIsMultiAgentModeEnabled?: (value: boolean | ((prev: boolean) => boolean)) => void;
+  councilModels?: CouncilModelChoice[];
+  setCouncilModels?: (models: CouncilModelChoice[]) => void;
   autoRoutedModel?: { model: string; route: string } | null;
   onBeforeSubmit?: () => void;
 }
@@ -2435,20 +2548,6 @@ interface GroupSelectorProps {
   usageData?: { messageCount: number; extremeSearchCount: number; error: string | null } | null;
   onShowUpgrade?: () => void;
 }
-
-type ReasoningEffortPreference = 'auto' | 'off' | 'low' | 'medium' | 'high';
-
-const REASONING_EFFORT_OPTIONS: Array<{
-  value: ReasoningEffortPreference;
-  label: string;
-  helper: string;
-}> = [
-  { value: 'auto', label: 'Auto', helper: 'Use the model default' },
-  { value: 'off', label: 'Off', helper: 'No extra thinking' },
-  { value: 'low', label: 'Low', helper: 'Faster replies' },
-  { value: 'medium', label: 'Medium', helper: 'Balanced' },
-  { value: 'high', label: 'High', helper: 'More analysis' },
-];
 
 interface ConnectorSelectorProps {
   selectedConnectors: ConnectorProvider[];
@@ -3142,7 +3241,7 @@ const GroupModeToggle: React.FC<GroupSelectorProps> = React.memo(
               <p className="text-xs font-semibold text-foreground">Monthly Limit Reached</p>
             </div>
             <p className="text-xs leading-snug text-muted-foreground">
-              You've used {SEARCH_LIMITS.EXTREME_SEARCH_LIMIT} extreme searches this month.
+              You've used {SEARCH_LIMITS.EXTREME_SEARCH_LIMIT} research agent runs this month.
             </p>
             <div className="grid gap-1.5 border-t border-border pt-2">
               <div className="flex items-center gap-2 text-xs font-semibold text-foreground">
@@ -3163,7 +3262,7 @@ const GroupModeToggle: React.FC<GroupSelectorProps> = React.memo(
         );
       }
 
-      const title = isExtreme ? 'Extreme Search Active' : isAuthenticated ? 'Extreme Search' : 'Sign in Required';
+      const title = isExtreme ? 'Research Agent Active' : isAuthenticated ? 'Research Agent' : 'Sign in Required';
 
       return (
         <div className="grid gap-2 text-left">
@@ -3174,7 +3273,7 @@ const GroupModeToggle: React.FC<GroupSelectorProps> = React.memo(
             <p className="text-xs font-semibold text-foreground">{title}</p>
           </div>
           <p className="text-xs leading-snug text-muted-foreground">
-            Extreme research with multiple sources and in-depth analysis with 3x sources.
+            Deep research with multiple sources and in-depth analysis with 3x sources.
           </p>
           {!isProUser && usageData && (
             <p className="text-[11px] text-muted-foreground/80">
@@ -3204,10 +3303,10 @@ const GroupModeToggle: React.FC<GroupSelectorProps> = React.memo(
 
     const handleToggleExtreme = useCallback(() => {
       if (isExtreme) {
-        // Switch back to web mode
-        const webGroup = dynamicSearchGroups.find((group) => group.id === 'web');
-        if (webGroup) {
-          onGroupSelect(webGroup);
+        // Switch back to chat mode
+        const chatGroup = dynamicSearchGroups.find((group) => group.id === 'chat');
+        if (chatGroup) {
+          onGroupSelect(chatGroup);
         }
       } else {
         // Check if user is authenticated before allowing extreme mode
@@ -3285,10 +3384,10 @@ const GroupModeToggle: React.FC<GroupSelectorProps> = React.memo(
     const handleOpenChange = useCallback(
       (newOpen: boolean) => {
         if (newOpen && isExtreme) {
-          // If trying to open in extreme mode, switch back to web mode instead
-          const webGroup = dynamicSearchGroups.find((group) => group.id === 'web');
-          if (webGroup) {
-            onGroupSelect(webGroup);
+          // If trying to open in extreme mode, switch back to chat mode instead
+          const chatGroup = dynamicSearchGroups.find((group) => group.id === 'chat');
+          if (chatGroup) {
+            onGroupSelect(chatGroup);
           }
           return;
         }
@@ -3300,10 +3399,10 @@ const GroupModeToggle: React.FC<GroupSelectorProps> = React.memo(
     // Handle group selector button click (mobile only)
     const handleGroupSelectorClick = useCallback(() => {
       if (isExtreme) {
-        // Switch back to web mode when clicking groups in extreme mode
-        const webGroup = dynamicSearchGroups.find((group) => group.id === 'web');
-        if (webGroup) {
-          onGroupSelect(webGroup);
+        // Switch back to chat mode when clicking groups in extreme mode
+        const chatGroup = dynamicSearchGroups.find((group) => group.id === 'chat');
+        if (chatGroup) {
+          onGroupSelect(chatGroup);
         }
       } else {
         setOpen(true);
@@ -3625,6 +3724,8 @@ const FormComponent: React.FC<FormComponentProps> = ({
   setIsTemporaryChatEnabled,
   isMultiAgentModeEnabled = false,
   setIsMultiAgentModeEnabled,
+  councilModels = [],
+  setCouncilModels,
   autoRoutedModel,
   onBeforeSubmit,
 }) => {
@@ -3773,22 +3874,22 @@ const FormComponent: React.FC<FormComponentProps> = ({
     return applyModeOrder(allVisible);
   }, [dynamicSearchGroups, visibleModesOuter, user, applyModeOrder]);
 
-  // Base groups for / trigger (extreme, apps, multi-agent, canvas)
+  // Base groups for / trigger (extreme, apps, model council, canvas)
   const modeGroups = useMemo(() => {
-    const modeIds = new Set(['extreme', 'multi-agent']);
+    const modeIds = new Set(['extreme', 'council']);
     if (canvasEnabled) modeIds.add('canvas');
     if (mcpEnabled) modeIds.add('mcp');
     const filtered = dynamicSearchGroups.filter((group) => {
       if (!group.show) return false;
       return modeIds.has(group.id);
     });
-    const order = ['extreme', 'mcp', 'multi-agent', 'canvas'];
+    const order = ['extreme', 'mcp', 'council', 'canvas'];
     return filtered.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
   }, [dynamicSearchGroups, canvasEnabled, mcpEnabled]);
 
   useEffect(() => {
     if (!setIsMultiAgentModeEnabled) return;
-    if (selectedGroup === 'multi-agent') {
+    if (selectedGroup === 'council') {
       if (!isEnhancing && !isTypewriting) {
         setIsMultiAgentModeEnabled(true);
       }
@@ -3818,11 +3919,11 @@ const FormComponent: React.FC<FormComponentProps> = ({
   const showMultiAgentInTrigger = useMemo(() => {
     if (triggerPopup !== '/') return false;
     if (!user || !setIsMultiAgentModeEnabled) return false;
-    const isAlreadyInModeGroups = filteredTriggerGroups.some((group) => group.id === 'multi-agent');
+    const isAlreadyInModeGroups = filteredTriggerGroups.some((group) => group.id === 'council');
     if (isAlreadyInModeGroups) return false;
     if (!triggerFilter) return true;
     const lower = triggerFilter.toLowerCase();
-    return 'multi-agent'.includes(lower) || 'multi agent'.includes(lower) || 'research'.includes(lower);
+    return 'council'.includes(lower) || 'model council'.includes(lower) || 'compare'.includes(lower);
   }, [triggerPopup, user, setIsMultiAgentModeEnabled, triggerFilter, filteredTriggerGroups]);
 
   const triggerTotalItems =
@@ -4403,9 +4504,9 @@ const FormComponent: React.FC<FormComponentProps> = ({
     (group: SearchGroup) => {
       if (!isEnhancing && !isTypewriting) {
         setSelectedGroup(group.id);
-        setIsMultiAgentModeEnabled?.(group.id === 'multi-agent');
+        setIsMultiAgentModeEnabled?.(group.id === 'council');
 
-        if (group.id === 'multi-agent') {
+        if (group.id === 'council') {
           return;
         }
 
@@ -4542,15 +4643,8 @@ const FormComponent: React.FC<FormComponentProps> = ({
   const handleTriggerMultiAgentSelect = useCallback(() => {
     if (!setIsMultiAgentModeEnabled) return;
 
-    if (!isProUser) {
-      setTriggerPopup(null);
-      setTriggerFilter('');
-      setShowUpgradeDialog(true);
-      return;
-    }
-
-    const isTurningOff = selectedGroup === 'multi-agent' || isMultiAgentModeEnabled;
-    setSelectedGroup(isTurningOff ? 'web' : 'multi-agent');
+    const isTurningOff = selectedGroup === 'council' || isMultiAgentModeEnabled;
+    setSelectedGroup(isTurningOff ? 'web' : 'council');
     setIsMultiAgentModeEnabled(!isTurningOff);
 
     const trigger = triggerPopup;
@@ -4637,8 +4731,8 @@ const FormComponent: React.FC<FormComponentProps> = ({
     if (isExtreme) {
       haptics.trigger('selection');
       // Switch back to web mode
-      const webGroup = dynamicSearchGroups.find((g) => g.id === 'web');
-      if (webGroup) handleGroupSelect(webGroup);
+      const chatGroup = dynamicSearchGroups.find((g) => g.id === 'chat');
+      if (chatGroup) handleGroupSelect(chatGroup);
     } else {
       if (!user) {
         haptics.trigger('warning');
@@ -5202,12 +5296,12 @@ const FormComponent: React.FC<FormComponentProps> = ({
 
     const shouldBypassLimitsForThisModel = shouldBypassRateLimits(selectedModel, user);
 
-    if (isMultiAgentModeEnabled && !isProUser) {
+    if ((isMultiAgentModeEnabled || selectedGroup === 'council') && councilModels.length < 2) {
       haptics.trigger('warning');
       sileo.error({
-        title: 'Multi-agent research requires Pro',
-        description: 'Upgrade to Pro to use xAI multi-agent research',
-        icon: <Lock className="h-4 w-4" />,
+        title: 'Select council models first',
+        description: 'Pick at least 2 models in the selector on the right to run a Model Council',
+        icon: <AlertCircle className="h-4 w-4" />,
       });
       return;
     }
@@ -5330,6 +5424,9 @@ const FormComponent: React.FC<FormComponentProps> = ({
     inputRef,
     setHasSubmitted,
     lastSubmittedQueryRef,
+    isMultiAgentModeEnabled,
+    selectedGroup,
+    councilModels,
   ]);
 
   const submitForm = useCallback(() => executeSubmit(), [executeSubmit]);
@@ -5669,8 +5766,8 @@ const FormComponent: React.FC<FormComponentProps> = ({
                   {filteredTriggerGroups.map((group, index) => {
                     const isHighlighted = index === triggerHighlightIndex;
                     const isCurrentGroup =
-                      group.id === 'multi-agent'
-                        ? isMultiAgentModeEnabled || selectedGroup === 'multi-agent'
+                      group.id === 'council'
+                        ? isMultiAgentModeEnabled || selectedGroup === 'council'
                         : selectedGroup === group.id;
                     const isProOnly = 'requirePro' in group && group.requirePro && !isProUser;
 
@@ -5736,18 +5833,17 @@ const FormComponent: React.FC<FormComponentProps> = ({
                           >
                             <AgentNetworkIcon width={16} height={16} />
                           </div>
-                          <span className="flex-1 text-[13px] font-medium text-foreground truncate">
-                            Multi-agent mode
+                          <span className="flex-1 min-w-0 truncate">
+                            <span className="text-[13px] font-medium text-foreground">Model council</span>
+                            <span className="ml-1.5 text-[11px] text-muted-foreground">
+                              Compare responses from multiple AI models
+                            </span>
                           </span>
                           {isMultiAgentModeEnabled ? (
                             <div className="flex items-center gap-1.5 shrink-0">
                               <span className="text-[10px] font-medium text-primary/70">Active</span>
                               <CheckIcon className="size-3 text-primary" />
                             </div>
-                          ) : !isProUser ? (
-                            <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wide text-primary/70 bg-primary/8 px-1.5 py-0.5 rounded">
-                              Pro
-                            </span>
                           ) : null}
                         </button>
                       )}
@@ -5964,24 +6060,16 @@ const FormComponent: React.FC<FormComponentProps> = ({
                               className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-left hover:bg-accent transition-colors"
                               onClick={() => {
                                 haptics.trigger('selection');
-                                if (!isProUser) {
-                                  setShowUpgradeDialog(true);
-                                  return;
-                                }
-                                const isTurningOff = selectedGroup === 'multi-agent' || isMultiAgentModeEnabled;
-                                setSelectedGroup(isTurningOff ? 'web' : 'multi-agent');
+                                const isTurningOff = selectedGroup === 'council' || isMultiAgentModeEnabled;
+                                setSelectedGroup(isTurningOff ? 'web' : 'council');
                                 setIsMultiAgentModeEnabled(!isTurningOff);
                               }}
                             >
                               <AgentNetworkIcon width={16} height={16} />
-                              <span className="flex-1 text-[13px]">Multi-agent mode</span>
+                              <span className="flex-1 text-[13px]">Model council</span>
                               {isMultiAgentModeEnabled ? (
                                 <span className="text-[9px] px-1 py-0.5 rounded bg-primary/10 text-primary font-medium">
                                   Active
-                                </span>
-                              ) : !isProUser ? (
-                                <span className="text-[9px] px-1 py-0.5 rounded bg-primary/10 text-primary font-medium">
-                                  Pro
                                 </span>
                               ) : null}
                             </button>
@@ -6019,7 +6107,7 @@ const FormComponent: React.FC<FormComponentProps> = ({
                             onClick={handlePlusMenuExtreme}
                           >
                             <HugeiconsIcon icon={AtomicPowerIcon} size={16} color="currentColor" strokeWidth={1.5} />
-                            <span className="flex-1 text-[13px]">Extreme agent</span>
+                            <span className="flex-1 text-[13px]">Research agent</span>
                             {isExtreme && (
                               <span className="text-[9px] px-1 py-0.5 rounded bg-primary/10 text-primary font-medium">
                                 Active
@@ -6170,31 +6258,24 @@ const FormComponent: React.FC<FormComponentProps> = ({
                                 )}
                                 onClick={() => {
                                   haptics.trigger('selection');
-                                  if (!isProUser) {
-                                    setShowUpgradeDialog(true);
-                                    return;
-                                  }
-                                  const isTurningOff = selectedGroup === 'multi-agent' || isMultiAgentModeEnabled;
-                                  setSelectedGroup(isTurningOff ? 'web' : 'multi-agent');
+                                  const isTurningOff = selectedGroup === 'council' || isMultiAgentModeEnabled;
+                                  setSelectedGroup(isTurningOff ? 'web' : 'council');
                                   setIsMultiAgentModeEnabled(!isTurningOff);
+                                  setPlusMenuOpen(false);
                                 }}
                               >
                                 <AgentNetworkIcon width={16} height={16} />
-                                <span className="flex-1 text-[13px]">Multi-agent mode</span>
+                                <span className="flex-1 text-[13px]">Model council</span>
                                 {isMultiAgentModeEnabled ? (
                                   <span className="text-[9px] px-1 py-0.5 rounded bg-primary/10 text-primary font-medium">
                                     Active
-                                  </span>
-                                ) : !isProUser ? (
-                                  <span className="text-[9px] px-1 py-0.5 rounded bg-primary/10 text-primary font-medium">
-                                    Pro
                                   </span>
                                 ) : null}
                               </button>
                             </TooltipTrigger>
                             <TooltipContent side="right" sideOffset={8} className="max-w-48 py-1.5 px-2.5">
                               <span className="text-[10px] leading-snug">
-                                Use xAI multi-agent mode with web and X tool calls plus sources
+                                Compare responses from multiple AI models
                               </span>
                             </TooltipContent>
                           </Tooltip>
@@ -6241,7 +6322,7 @@ const FormComponent: React.FC<FormComponentProps> = ({
                               onClick={handlePlusMenuExtreme}
                             >
                               <HugeiconsIcon icon={AtomicPowerIcon} size={16} color="currentColor" strokeWidth={1.5} />
-                              <span className="flex-1 text-[13px]">Extreme agent</span>
+                              <span className="flex-1 text-[13px]">Research agent</span>
                               {isExtreme && (
                                 <span className="text-[9px] px-1 py-0.5 rounded bg-primary/10 text-primary font-medium">
                                   Active
@@ -6314,7 +6395,10 @@ const FormComponent: React.FC<FormComponentProps> = ({
                           >
                             <HugeiconsIcon icon={GlobalSearchIcon} size={16} color="currentColor" strokeWidth={1.5} />
                             <span className="flex-1 text-[13px]">Sources</span>
-                            {!isExtreme && plusMenuGroups.some((g) => g.id === selectedGroup) && (
+                            {!isExtreme &&
+                              selectedGroup !== 'chat' &&
+                              selectedGroup !== 'web' &&
+                              plusMenuGroups.some((g) => g.id === selectedGroup) && (
                               <span className="flex items-center justify-center size-4 rounded-full bg-primary text-primary-foreground text-[9px] font-bold leading-none">
                                 1
                               </span>
@@ -6377,10 +6461,11 @@ const FormComponent: React.FC<FormComponentProps> = ({
                     const activeGroup = dynamicSearchGroups.find((g) => g.id === selectedGroup);
                     if (
                       !activeGroup ||
+                      selectedGroup === 'chat' ||
                       selectedGroup === 'web' ||
                       selectedGroup === 'connectors' ||
                       selectedGroup === 'mcp' ||
-                      selectedGroup === 'multi-agent'
+                      selectedGroup === 'council'
                     ) {
                       if (!isMultiAgentModeEnabled) return null;
                       return (
@@ -6404,15 +6489,15 @@ const FormComponent: React.FC<FormComponentProps> = ({
                                   onClick={(e) => {
                                     e.stopPropagation();
                                     haptics.trigger('selection');
-                                    setSelectedGroup('web');
+                                    setSelectedGroup('chat');
                                     setIsMultiAgentModeEnabled?.(false);
                                   }}
-                                  aria-label="Clear multi-agent mode"
+                                  aria-label="Clear model council mode"
                                 >
                                   <X className="size-3.5" strokeWidth={2} />
                                 </button>
                               </div>
-                              <span>Multi-agent Mode</span>
+                              <span>Model Council</span>
                             </div>
                           </TooltipTrigger>
                           <TooltipContent
@@ -6451,15 +6536,15 @@ const FormComponent: React.FC<FormComponentProps> = ({
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   haptics.trigger('selection');
-                                  const webGroup = dynamicSearchGroups.find((g) => g.id === 'web');
-                                  if (webGroup) handleGroupSelect(webGroup);
+                                  const chatGroup = dynamicSearchGroups.find((g) => g.id === 'chat');
+                                  if (chatGroup) handleGroupSelect(chatGroup);
                                 }}
                                 aria-label="Clear mode"
                               >
                                 <X className="size-3.5" strokeWidth={2} />
                               </button>
                             </div>
-                            <span>{activeGroup.name === 'Extreme' ? 'Extreme Agent' : activeGroup.name}</span>
+                            <span>{activeGroup.name}</span>
                           </div>
                         </TooltipTrigger>
                         <TooltipContent
@@ -6530,29 +6615,52 @@ const FormComponent: React.FC<FormComponentProps> = ({
                     </TooltipContent>
                   </Tooltip>
 
-                  <ModelSwitcher
-                    selectedModel={selectedModel}
-                    setSelectedModel={setSelectedModel}
-                    attachments={attachments}
-                    messages={messages}
-                    status={status}
-                    onModelSelect={(model) => {
-                      setSelectedModel(model.value);
-                    }}
-                    subscriptionData={subscriptionData}
-                    user={user}
-                    selectedGroup={selectedGroup}
-                    autoRoutedModel={autoRoutedModel}
-                    inputRef={inputRef}
-                  />
+                  {(isMultiAgentModeEnabled || selectedGroup === 'council') && setCouncilModels ? (
+                    <ModelSwitcher
+                      selectedModel={selectedModel}
+                      setSelectedModel={setSelectedModel}
+                      attachments={attachments}
+                      messages={messages}
+                      status={status}
+                      onModelSelect={(model) => {
+                        setSelectedModel(model.value);
+                      }}
+                      subscriptionData={subscriptionData}
+                      user={user}
+                      selectedGroup={selectedGroup}
+                      autoRoutedModel={autoRoutedModel}
+                      inputRef={inputRef}
+                      multiSelectModels={councilModels}
+                      setMultiSelectModels={setCouncilModels}
+                      maxMultiSelectModels={MAX_COUNCIL_MODELS}
+                    />
+                  ) : (
+                    <>
+                      <ModelSwitcher
+                        selectedModel={selectedModel}
+                        setSelectedModel={setSelectedModel}
+                        attachments={attachments}
+                        messages={messages}
+                        status={status}
+                        onModelSelect={(model) => {
+                          setSelectedModel(model.value);
+                        }}
+                        subscriptionData={subscriptionData}
+                        user={user}
+                        selectedGroup={selectedGroup}
+                        autoRoutedModel={autoRoutedModel}
+                        inputRef={inputRef}
+                      />
 
-                  <ReasoningEffortControl
-                    selectedModel={selectedModel}
-                    reasoningEffort={reasoningEffort}
-                    setReasoningEffort={setReasoningEffort}
-                    inputRef={inputRef}
-                    autoRoutedModel={autoRoutedModel}
-                  />
+                      <ReasoningEffortControl
+                        selectedModel={selectedModel}
+                        reasoningEffort={reasoningEffort}
+                        setReasoningEffort={setReasoningEffort}
+                        inputRef={inputRef}
+                        autoRoutedModel={autoRoutedModel}
+                      />
+                    </>
+                  )}
 
                   {/* Action button: Stop / Voice / Send */}
                   {isProcessing ? (

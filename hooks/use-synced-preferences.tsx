@@ -17,7 +17,8 @@ type PreferenceKey =
   | 'scira-auto-router-config'
   | 'scira-preferred-models'
   | 'scira-visible-modes'
-  | 'scira-task-model';
+  | 'scira-task-model'
+  | 'scira-judge-model';
 
 type AutoRouterConfig = {
   routes: Array<{
@@ -115,6 +116,7 @@ function collectLocalStoragePreferences(): Partial<Record<PreferenceKey, Prefere
     'scira-preferred-models',
     'scira-visible-modes',
     'scira-task-model',
+    'scira-judge-model',
   ];
 
   keys.forEach((key) => {

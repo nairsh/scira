@@ -26,7 +26,9 @@ import {
   DataQueryCompletionPart,
   DataExtremeSearchPart,
   DataBuildSearchPart,
+  DataCouncilPart,
 } from '@/lib/types';
+import { Council } from '@/components/council';
 
 type SourceUIPart = {
   type: 'source-url';
@@ -197,6 +199,7 @@ import dynamic from 'next/dynamic';
 import { FlightTracker } from '@/components/flight-tracker';
 import TMDBResult from '@/components/movie-info';
 import MultiSearch from '@/components/multi-search';
+import { AgentTimeline } from '@/components/agent-timeline';
 import TrendingResults from '@/components/trending-tv-movies-results';
 import AcademicPapersCard from '@/components/academic-papers';
 import WeatherChart from '@/components/weather-chart';
@@ -2598,6 +2601,83 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
       lastXaiToolIndex !== -1 &&
       partIndex >= firstXaiToolIndex &&
       partIndex <= lastXaiToolIndex;
+
+    // --- Agent working timeline ---------------------------------------------
+    // Group a run of consecutive reasoning + web_search parts into a single
+    // connected timeline (header + rail + nodes) instead of separate stacked
+    // boxes. Only activates when the run actually contains a web search — pure
+    // reasoning runs (thinking models, MCP-adjacent reasoning) fall through to
+    // the existing handlers below.
+    // A run is made of "nodes" (reasoning / web_search) plus transparent
+    // "connectors" (step-start / source-url that the SDK inserts between agent
+    // steps). Connectors keep the run contiguous but don't render as nodes.
+    // --- Model Council ------------------------------------------------------
+    // Council messages are made entirely of data-council parts; render them
+    // once as a single dashboard (progress cards → synthesis → full answers).
+    if (part.type === 'data-council') {
+      const firstCouncilIndex = parts.findIndex((p) => p.type === 'data-council');
+      if (partIndex !== firstCouncilIndex) return null;
+      const councilParts = parts
+        .filter((p) => p.type === 'data-council')
+        .map((p) => (p as { data: DataCouncilPart['data'] }).data);
+      return (
+        <Council
+          key={`${messageIndex}-council`}
+          parts={councilParts}
+          isStreaming={status === 'streaming' || status === 'submitted'}
+        />
+      );
+    }
+
+    const isTimelineNode = (p: ChatMessage['parts'][number]) =>
+      p.type === 'reasoning' || p.type === 'tool-web_search' || p.type === 'tool-file_query_search';
+    const isTimelineConnector = (p: ChatMessage['parts'][number]) =>
+      p.type === 'step-start' || p.type === 'source-url' || p.type.startsWith('data-');
+    const isTimelinePart = (p: ChatMessage['parts'][number]) => isTimelineNode(p) || isTimelineConnector(p);
+    if (isTimelinePart(part)) {
+      let runStart = partIndex;
+      while (runStart > 0 && isTimelinePart(parts[runStart - 1])) runStart -= 1;
+      let runEnd = partIndex;
+      while (runEnd < parts.length - 1 && isTimelinePart(parts[runEnd + 1])) runEnd += 1;
+      // Trim trailing connectors so the run ends on a real node.
+      while (runEnd > runStart && isTimelineConnector(parts[runEnd])) runEnd -= 1;
+      const run = parts.slice(runStart, runEnd + 1);
+      const hasSearchTool = run.some(
+        (p) => p.type === 'tool-web_search' || p.type === 'tool-file_query_search',
+      );
+      // A genuinely completed turn ends with a real answer after the run (a
+      // non-empty text part, or another tool). If the run is the tail and the
+      // chat is no longer streaming, the turn was interrupted/stopped.
+      const hasFollowingContent = parts.some(
+        (p, i) =>
+          i > runEnd &&
+          ((p.type === 'text' && ((p as any).text ?? '').trim().length > 0) ||
+            (isToolPartType(p.type) && p.type !== 'tool-web_search' && p.type !== 'tool-file_query_search')),
+      );
+      // MCP dynamic tools own their own timeline — never steal their reasoning.
+      const messageHasDynamicTool = parts.some((p) => p.type === 'dynamic-tool');
+      const isStreamingNow = status === 'streaming' || status === 'submitted';
+      // Qualify a run for the unified timeline when it contains a search tool, or
+      // (while streaming) when it's the active tail — so the very first reasoning
+      // renders in the timeline instead of the old "Thinking" card, avoiding a
+      // jarring swap once the first tool call arrives.
+      const qualifiesForTimeline =
+        !messageHasDynamicTool && (hasSearchTool || (isStreamingNow && !hasFollowingContent));
+      if (qualifiesForTimeline) {
+        // Render the whole run once, at its first index; skip the rest.
+        if (partIndex !== runStart) return null;
+        return (
+          <AgentTimeline
+            key={`${messageIndex}-${runStart}-agent-timeline`}
+            parts={run}
+            startIndex={runStart}
+            isStreaming={isStreamingNow}
+            hasFollowingContent={hasFollowingContent}
+            annotations={annotations as DataQueryCompletionPart[]}
+          />
+        );
+      }
+    }
 
     // Handle text parts
     if (part.type === 'text') {
