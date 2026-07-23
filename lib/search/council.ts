@@ -19,6 +19,12 @@ interface MemberResult {
   succeeded: boolean;
 }
 
+// A Council request fans out to several providers. If a provider accepts a
+// connection but never starts streaming, the Promise.all below would otherwise
+// leave the chat in its loading state forever.
+const COUNCIL_MEMBER_TIMEOUT_MS = 90_000;
+const COUNCIL_SYNTHESIS_TIMEOUT_MS = 60_000;
+
 const MEMBER_SYSTEM_PROMPT = `You are one voice in a council of AI models that each independently answer the same question. Behave like a rigorous research analyst:
 - Use the web_search tool to ground your answer in current sources whenever the question benefits from it. Search broadly first, then narrow.
 - Cross-check important claims. Prefer recent and primary sources.
@@ -36,11 +42,25 @@ function humanizeModelId(model: string): string {
 }
 
 export function toCouncilMembers(choices: CouncilModelChoice[]): CouncilMember[] {
-  return choices.slice(0, 4).map((choice, index) => ({
+  const seen = new Set<string>();
+  const unique: CouncilModelChoice[] = [];
+  for (const choice of choices) {
+    const model = typeof choice?.model === 'string' ? choice.model.trim() : '';
+    if (!model || seen.has(model)) continue;
+    seen.add(model);
+    unique.push({
+      model,
+      reasoning: Boolean(choice.reasoning),
+      label: typeof choice.label === 'string' ? choice.label : undefined,
+    });
+    if (unique.length >= 4) break;
+  }
+
+  return unique.map((choice, index) => ({
     ...choice,
     memberId: `m${index}`,
     label:
-      (choice as { label?: string }).label?.trim() ||
+      choice.label?.trim() ||
       getModelConfig(choice.model)?.label ||
       humanizeModelId(choice.model),
   }));
@@ -210,6 +230,7 @@ async function runCouncilMember({
       toolChoice: 'auto',
       stopWhen: stepCountIs(4),
       maxRetries: 2,
+      timeout: COUNCIL_MEMBER_TIMEOUT_MS,
       providerOptions: councilProviderOptions(member.model, member.reasoning) as never,
     });
 
@@ -331,6 +352,7 @@ export async function runModelCouncil({
       model: resolveLanguageModel(synthesizerModel, userProviderKeys),
       schema: synthesisSchema,
       maxRetries: 2,
+      timeout: COUNCIL_SYNTHESIS_TIMEOUT_MS,
       system: `You compare answers that several AI models gave to the same question and produce a structured comparison report. Only use memberIds from this list in structured memberId and members fields:\n${memberDirectory}\n\nIn prose fields such as evidence, summaries, and highConfidence, refer to models by their display names, never by memberIds like m0 or m1. Keep inline markdown source links from the answers intact wherever you quote evidence. Be concrete and specific; never invent findings that are not present in the answers.`,
       prompt: `Original question:\n${question}\n\nModel answers:\n\n${answers}`,
     });

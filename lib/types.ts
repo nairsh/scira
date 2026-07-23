@@ -480,7 +480,7 @@ export type CustomUIDataTypes = {
   auto_routed_model: { model: string; route: string };
   extreme_search: DataExtremeSearchPart['data'];
   prediction_results: DataPredictionResultsPart['data'];
-  chat_title: { title: string };
+  chat_title: { title: string; projectId?: string | null; projectName?: string | null };
   spec: SpecDataPart;
   mcp_elicitation: {
     elicitationId: string;

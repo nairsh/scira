@@ -566,20 +566,12 @@ async function checkUserIsProById(userId: string): Promise<boolean> {
 }
 
 export async function POST(req: Request) {
-  console.log('🔍 Lookout API endpoint hit from QStash');
-
   const requestStartTime = Date.now();
   let runDuration = 0;
   let runError: string | undefined;
 
   try {
     const { lookoutId, prompt, userId } = await req.json();
-
-    console.log('--------------------------------');
-    console.log('Lookout ID:', lookoutId);
-    console.log('User ID:', userId);
-    console.log('Prompt:', prompt);
-    console.log('--------------------------------');
 
     // Verify lookout exists and get details with retry logic
     let lookout: any = null;
@@ -593,7 +585,6 @@ export async function POST(req: Request) {
         if (retryCount < maxRetries) {
           // Actual exponential backoff: 500ms, 1000ms, 2000ms
           const delay = 500 * Math.pow(2, retryCount - 1);
-          console.log(`Lookout not found on attempt ${retryCount}, retrying in ${delay}ms...`);
           await new Promise((resolve) => setTimeout(resolve, delay));
         }
       }
@@ -704,7 +695,6 @@ export async function POST(req: Request) {
 
     // Get search mode from lookout (default to 'extreme' for backward compatibility)
     const searchMode = lookout.searchMode || 'extreme';
-    console.log('🔍 Using search mode:', searchMode);
 
     // Create data stream with execute function
     const abortController = new AbortController();
@@ -727,8 +717,6 @@ export async function POST(req: Request) {
         const activeToolNames = Object.keys(tools);
         const systemPrompt = getSystemPromptForSearchMode(searchMode);
 
-        console.log('🛠️ Active tools:', activeToolNames);
-
         // Start streaming
         const result = streamText({
           model: scira.languageModel('scira-default'),
@@ -745,21 +733,12 @@ export async function POST(req: Request) {
               parallel_function_calling: false,
             } satisfies XaiProviderOptions,
           },
-          onChunk(event) {
-            if (event.chunk.type === 'tool-call') {
-              console.log('Called Tool: ', event.chunk.toolName);
-            }
-          },
           onStepFinish(event) {
             if (event.warnings) {
-              console.log('Warnings: ', event.warnings);
+              console.warn('Lookout step warnings:', event.warnings);
             }
           },
           onFinish: async (event) => {
-            console.log('Finish reason: ', event.finishReason);
-            console.log('Steps: ', event.steps);
-            console.log('Usage: ', event.usage);
-
             if (event.finishReason === 'stop') {
               try {
                 // Track usage (matches /app/api/search/route.ts)
@@ -771,8 +750,6 @@ export async function POST(req: Request) {
                 const title = await generateTitleFromUserMessage({
                   message: userMessage,
                 });
-
-                console.log('Generated title: ', title);
 
                 // Update the chat with the generated title
                 await updateChatTitleById({
@@ -786,7 +763,6 @@ export async function POST(req: Request) {
                 );
 
                 if (extremeSearchUsed) {
-                  console.log('Extreme search was used, incrementing count');
                   await incrementExtremeSearchUsage({ userId: userResult.id });
                 }
 
@@ -864,9 +840,6 @@ export async function POST(req: Request) {
                       }
                     }
 
-                    console.log('📧 Assistant response length:', assistantResponseText.length);
-                    console.log('📧 First 200 chars:', assistantResponseText.substring(0, 200));
-
                     const trimmedResponse = assistantResponseText.trim() || 'No response available.';
                     const finalResponse = truncateMarkdown(trimmedResponse, 2000);
 
@@ -887,21 +860,13 @@ export async function POST(req: Request) {
                   status: 'active',
                 });
 
-                console.log('Scheduled search completed successfully');
               } catch (error) {
                 console.error('Error in onFinish:', error);
               }
             }
 
-            // Calculate and log overall request processing time
-            const requestEndTime = Date.now();
-            const processingTime = (requestEndTime - requestStartTime) / 1000;
-            console.log('--------------------------------');
-            console.log(`Total request processing time: ${processingTime.toFixed(2)} seconds`);
-            console.log('--------------------------------');
           },
           onError: async (event) => {
-            console.log('Error: ', event.error);
 
             // Calculate run duration and capture error
             runDuration = Date.now() - requestStartTime;
@@ -927,16 +892,10 @@ export async function POST(req: Request) {
                 id: lookoutId,
                 status: 'active',
               });
-              console.log('Reset lookout status to active after error');
             } catch (statusError) {
               console.error('Failed to reset lookout status after error:', statusError);
             }
 
-            const requestEndTime = Date.now();
-            const processingTime = (requestEndTime - requestStartTime) / 1000;
-            console.log('--------------------------------');
-            console.log(`Request processing time (with error): ${processingTime.toFixed(2)} seconds`);
-            console.log('--------------------------------');
           },
         });
 
@@ -947,7 +906,6 @@ export async function POST(req: Request) {
             sendReasoning: true,
             messageMetadata: ({ part }) => {
               if (part.type === 'finish') {
-                console.log('Finish part: ', part);
                 const processingTime = (Date.now() - streamStartTime) / 1000;
                 return {
                   model: 'scira-default',
@@ -963,7 +921,7 @@ export async function POST(req: Request) {
         );
       },
       onError(error) {
-        console.log('Error: ', error);
+        console.error('Lookout scheduled search error:', error);
         return 'Oops, an error occurred in scheduled search!';
       },
       onFinish: async ({ messages: streamedMessages }) => {
@@ -1000,7 +958,7 @@ export async function POST(req: Request) {
       },
     });
 
-    const clients = getResumableStreamClients();
+    const clients = await getResumableStreamClients();
 
     if (clients) {
       const context = await createResumableUIMessageStream({

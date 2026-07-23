@@ -991,7 +991,12 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
                                     )}
                                   >
                                     {isPublic && <Globe className="h-3.5 w-3.5 shrink-0 opacity-60" />}
-                                    <span className="truncate flex-1 text-sm">{chat.title || 'Untitled Chat'}</span>
+                                    <span className="truncate flex-1 text-sm">
+                                      <span>{chat.title || 'Untitled Chat'}</span>
+                                      {chat.projectName ? (
+                                        <span className="text-muted-foreground"> · {chat.projectName}</span>
+                                      ) : null}
+                                    </span>
                                   </Link>
                                   <DropdownMenuTrigger asChild>
                                     <Button
@@ -1089,7 +1094,12 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
                                     )}
                                   >
                                     {isPublic && <Globe className="h-3.5 w-3.5 shrink-0 opacity-60" />}
-                                    <span className="truncate flex-1 text-sm">{chat.title || 'Untitled Chat'}</span>
+                                    <span className="truncate flex-1 text-sm">
+                                      <span>{chat.title || 'Untitled Chat'}</span>
+                                      {chat.projectName ? (
+                                        <span className="text-muted-foreground"> · {chat.projectName}</span>
+                                      ) : null}
+                                    </span>
                                   </Link>
                                   <DropdownMenuTrigger asChild>
                                     <Button
@@ -1149,20 +1159,26 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
         </SidebarMenu>
       </SidebarContent>
 
-      <SidebarFooter className="p-0 gap-0 pb-3">
-        <SidebarMenu className="gap-0">
+      <SidebarFooter className="p-2 pt-1 gap-0">
+        <SidebarMenu className="gap-0 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:justify-center">
           {user && (
             <SidebarMenuItem>
               {/* Expanded state - full user card as dropdown trigger */}
               <div className="group-data-[collapsible=icon]:hidden">
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <button className="flex w-full items-center justify-between gap-2 px-3 py-4 text-left outline-hidden ring-0 transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-0 active:bg-primary/20 active:text-sidebar-accent-foreground">
-                      <div className="flex items-center gap-3 flex-1 min-w-0">
-                        <Avatar className="h-8 w-8 overflow-hidden rounded-full mask-[radial-gradient(white,black)] [-webkit-mask-image:-webkit-radial-gradient(white,black)] shrink-0">
+                    <SidebarMenuButton
+                      size="lg"
+                      className="h-auto w-full justify-between gap-2 rounded-md px-2 py-2 hover:bg-primary/10 data-[state=open]:bg-primary/10"
+                    >
+                      <div className="flex items-center gap-2.5 flex-1 min-w-0">
+                        <Avatar className="h-7 w-7 overflow-hidden rounded-full mask-[radial-gradient(white,black)] [-webkit-mask-image:-webkit-radial-gradient(white,black)] shrink-0">
                           <AvatarImage src={user.image || ''} className={cn(blurPersonalInfo && 'blur-sm')} />
                           <AvatarFallback
-                            className={cn('bg-primary text-primary-foreground font-semibold', blurPersonalInfo && 'blur-sm')}
+                            className={cn(
+                              'bg-primary text-primary-foreground font-semibold text-xs',
+                              blurPersonalInfo && 'blur-sm',
+                            )}
                           >
                             {user.name
                               ? user.name
@@ -1173,19 +1189,17 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
                               : 'U'}
                           </AvatarFallback>
                         </Avatar>
-                        <div className="flex flex-col gap-0.25 leading-none flex-1 min-w-0 items-start">
-                          <span
-                            className={cn(
-                              'font-semibold text-sm truncate text-sidebar-foreground text-left w-full',
-                              blurPersonalInfo && 'blur-sm',
-                            )}
-                          >
-                            {user.name || 'User'}
-                          </span>
-                        </div>
+                        <span
+                          className={cn(
+                            'font-medium text-sm truncate text-sidebar-foreground text-left flex-1 min-w-0',
+                            blurPersonalInfo && 'blur-sm',
+                          )}
+                        >
+                          {user.name || 'User'}
+                        </span>
                       </div>
                       <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
-                    </button>
+                    </SidebarMenuButton>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent
                     side="top"
@@ -1207,14 +1221,21 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
               </div>
 
               {/* Collapsed state - avatar with dropdown */}
-              <div className="hidden group-data-[collapsible=icon]:flex group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:justify-center py-2">
+              <div className="hidden group-data-[collapsible=icon]:flex group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:justify-center">
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button variant="ghost" size="icon" className="h-10 w-10 p-0 overflow-visible">
+                    <SidebarMenuButton
+                      size="lg"
+                      tooltip={user.name || 'Account'}
+                      className="h-8 w-8 rounded-md p-0 hover:bg-primary/10 data-[state=open]:bg-primary/10"
+                    >
                       <Avatar className="h-6 w-6 overflow-hidden rounded-full mask-[radial-gradient(white,black)] [-webkit-mask-image:-webkit-radial-gradient(white,black)]">
                         <AvatarImage src={user.image || ''} className={cn(blurPersonalInfo && 'blur-sm')} />
                         <AvatarFallback
-                          className={cn('bg-primary text-primary-foreground font-semibold text-xs', blurPersonalInfo && 'blur-sm')}
+                          className={cn(
+                            'bg-primary text-primary-foreground font-semibold text-xs',
+                            blurPersonalInfo && 'blur-sm',
+                          )}
                         >
                           {user.name
                             ? user.name
@@ -1225,7 +1246,7 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
                             : 'U'}
                         </AvatarFallback>
                       </Avatar>
-                    </Button>
+                    </SidebarMenuButton>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent side="right" align="end" className="w-60">
                     <UserDropdownContent

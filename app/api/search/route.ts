@@ -31,7 +31,7 @@ import {
   getModelProvider,
   resolveLanguageModel,
 } from '@/ai/providers';
-import { getComparableModelId, isCustomModel } from '@/ai/models';
+import { AUTH_DISABLED, getComparableModelId, isCustomModel } from '@/ai/models';
 import { getUserProviderKeys } from '@/lib/server-provider-keys';
 import type { ProviderApiKeys } from '@/lib/local-settings';
 import {
@@ -76,17 +76,11 @@ import { CohereChatModelOptions } from '@ai-sdk/cohere';
 import { xai } from '@ai-sdk/xai';
 import { inferDocumentMediaType } from '@/lib/utils';
 
-// Self-hosted build: identity (Better Auth session) is resolved so chats persist
-// per user, but the subscription/rate-limit gating that AUTH_DISABLED gates stays
-// bypassed (single-user self-host, no paid tiers, no Upstash/Redis configured).
-// Keep AUTH_DISABLED = true to skip: unauthenticated rate limits (needs Upstash),
-// Pro/Max subscription gating, and the resumable-stream Redis context. User
-// identity is fetched independently via getLightweightUser() below.
-const AUTH_DISABLED = true;
-
 const USER_PROVIDER_KEY_IDS = ['openai', 'anthropic', 'google', 'groq', 'xai', 'mistral', 'custom'] as const;
 // Providers that support a user-supplied API proxy/base URL override.
 const USER_PROVIDER_BASE_URL_IDS = ['openai', 'anthropic', 'google', 'xai', 'mistral', 'custom'] as const;
+// Search/scraping providers with a user-configurable key in Settings.
+const SEARCH_PROVIDER_KEY_IDS = ['exa', 'firecrawl', 'tavily'] as const;
 
 /** Reads per-provider API proxy/base URLs from the `x-provider-base-urls` header. */
 function parseUserProviderBaseUrls(req: Request): UserProviderKeys['baseUrls'] | undefined {
@@ -137,6 +131,27 @@ function parseUserProviderKeys(req: Request): UserProviderKeys | undefined {
   if (baseUrls) keys.baseUrls = baseUrls;
 
   return Object.keys(keys).length > 0 ? keys : undefined;
+}
+
+/** Reads user-configured search/scraping provider keys from the `x-provider-api-keys` header. */
+function parseUserSearchProviderKeys(req: Request): Partial<Record<(typeof SEARCH_PROVIDER_KEY_IDS)[number], string>> {
+  const header = req.headers.get('x-provider-api-keys');
+  const keys: Partial<Record<(typeof SEARCH_PROVIDER_KEY_IDS)[number], string>> = {};
+  if (!header) return keys;
+  try {
+    const parsed = JSON.parse(header);
+    if (parsed && typeof parsed === 'object') {
+      for (const id of SEARCH_PROVIDER_KEY_IDS) {
+        const value = parsed[id];
+        if (typeof value === 'string' && value.trim() && value.length <= 512) {
+          keys[id] = value.trim();
+        }
+      }
+    }
+  } catch {
+    // ignore malformed keys header
+  }
+  return keys;
 }
 
 interface CriticalChecksResult {
@@ -650,7 +665,22 @@ function initializeChatAndChecks({
         }
 
         if (!existingChat) {
-          const projectId = projectIdPromise ? await projectIdPromise.catch(() => null) : null;
+          // Resolve project ownership in parallel with title generation so file-heavy
+          // projects do not delay the auto-title path.
+          const projectIdResolved = projectIdPromise ? projectIdPromise.catch(() => null) : Promise.resolve(null);
+          // Title from the first user message in the thread (conversation opener).
+          const firstUserMessage =
+            messages.find((message) => message?.role === 'user') ?? messages[0];
+          const titlePromise = import('@/lib/search/chat-title')
+            .then(({ generateTitleFromUserMessage }) =>
+              generateTitleFromUserMessage({
+                message: firstUserMessage,
+                userId: lightweightUser.userId,
+              }),
+            )
+            .catch(() => 'New Chat');
+
+          const projectId = await projectIdResolved;
           // New chat: save chat + stream ID in one CTE query (single DB round-trip)
           await saveNewChatWithStream({
             chatId: id,
@@ -660,15 +690,6 @@ function initializeChatAndChecks({
             streamId,
             projectId,
           });
-          // Fire off title generation without blocking chat creation
-          const titlePromise = import('@/lib/search/chat-title')
-            .then(({ generateTitleFromUserMessage }) =>
-              generateTitleFromUserMessage({
-                message: messages[messages.length - 1],
-                userId: lightweightUser.userId,
-              }),
-            )
-            .catch(() => 'New Chat');
           return { isNewChat: true, titlePromise };
         } else {
           // Stream ID already created in parallel via earlyStreamIdPromise
@@ -687,7 +708,7 @@ function initializeChatAndChecks({
 
 export async function getStreamContext() {
   const { getResumableStreamClients } = await import('@/lib/redis');
-  return getResumableStreamClients();
+  return await getResumableStreamClients();
 }
 
 export async function POST(req: Request) {
@@ -775,11 +796,13 @@ export async function POST(req: Request) {
     isTemporaryChat || incomingMessages.length > 1
       ? Promise.resolve<ChatMessage[]>([])
       : lightweightUserPromise.then((user) => (user ? getMessagesByChatId({ id }) : []));
-  // Project context: the chat's stored project wins; for new chats the client
-  // sends the project id. Ownership is enforced by the userId-scoped lookup.
-  const projectContextPromise: Promise<{
-    project: { id: string; name: string; description: string | null; instructions: string | null };
-    files: Array<{ fileName: string; url: string; mediaType: string | null }>;
+  // Resolve which project this chat belongs to (ownership-checked). File loading
+  // is deferred so chat creation + auto-title are not blocked by project files.
+  const ownedProjectPromise: Promise<{
+    id: string;
+    name: string;
+    description: string | null;
+    instructions: string | null;
   } | null> = isTemporaryChat
     ? Promise.resolve(null)
     : (async () => {
@@ -792,11 +815,24 @@ export async function POST(req: Request) {
         if (!effectiveProjectId) return null;
         const project = await getProjectById({ id: effectiveProjectId, userId: user.userId }).catch(() => null);
         if (!project) return null;
-        const files = await getProjectFiles({ projectId: project.id }).catch(() => []);
-        return { project, files };
+        return {
+          id: project.id,
+          name: project.name,
+          description: project.description,
+          instructions: project.instructions,
+        };
       })();
   // Only a project the user actually owns may be attached to a new chat.
-  const verifiedProjectIdPromise = projectContextPromise.then((ctx) => ctx?.project.id ?? null);
+  const verifiedProjectIdPromise = ownedProjectPromise.then((project) => project?.id ?? null);
+  // Project context for model instructions/tools: project meta + files.
+  const projectContextPromise: Promise<{
+    project: { id: string; name: string; description: string | null; instructions: string | null };
+    files: Array<{ fileName: string; url: string; mediaType: string | null }>;
+  } | null> = ownedProjectPromise.then(async (project) => {
+    if (!project) return null;
+    const files = await getProjectFiles({ projectId: project.id }).catch(() => []);
+    return { project, files };
+  });
   const isDev = process.env.NODE_ENV === 'development';
   const rateLimitPromise = lightweightUserPromise.then((user) => {
     if (user || isDev) return null;
@@ -824,6 +860,13 @@ export async function POST(req: Request) {
   }
   if (headerProviderKeys?.baseUrls) userProviderKeys.baseUrls = headerProviderKeys.baseUrls;
   const sciraProvider = getSciraProvider(userProviderKeys);
+
+  const headerSearchProviderKeys = parseUserSearchProviderKeys(req);
+  const searchProviderKeys: Partial<Record<(typeof SEARCH_PROVIDER_KEY_IDS)[number], string>> = {};
+  for (const id of SEARCH_PROVIDER_KEY_IDS) {
+    const value = dbProviderKeys[id] ?? headerSearchProviderKeys[id];
+    if (value) searchProviderKeys[id] = value;
+  }
   recordTiming('resolve_provider_keys', opStart);
 
   // Start full user fetch immediately (doesn't block early exits)
@@ -1215,7 +1258,15 @@ export async function POST(req: Request) {
           chatInitResult.titlePromise.then((chatTitle) => {
             updateChatTitleById({ chatId: id, title: chatTitle }).catch(console.error);
             try {
-              dataStream.write({ type: 'data-chat_title', data: { title: chatTitle }, transient: true });
+              dataStream.write({
+                type: 'data-chat_title',
+                data: {
+                  title: chatTitle,
+                  projectId: projectContext?.project.id ?? null,
+                  projectName: projectContext?.project.name ?? null,
+                },
+                transient: true,
+              });
             } catch {
               // stream may already be closed
             }
@@ -1314,6 +1365,7 @@ export async function POST(req: Request) {
         activeToolNames: streamActiveTools,
         dataStream,
         searchProvider,
+        searchProviderKeys,
         timezone,
         contextFiles,
         extremeSearchModel,
@@ -1416,7 +1468,11 @@ export async function POST(req: Request) {
           try {
             dataStream.write({
               type: 'data-chat_title',
-              data: { title: chatTitle },
+              data: {
+                title: chatTitle,
+                projectId: projectContext?.project.id ?? null,
+                projectName: projectContext?.project.name ?? null,
+              },
               transient: true,
             });
           } catch (error) {

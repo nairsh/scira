@@ -6,22 +6,47 @@ import { UIMessageStreamWriter } from 'ai';
 import { ChatMessage } from '../types';
 import Parallel from 'parallel-web';
 import FirecrawlApp, { SearchResultWeb, SearchResultNews, SearchResultImages, Document } from '@mendable/firecrawl-js';
+import { tavily } from '@tavily/core';
 import { all } from 'better-all';
 import { getBetterAllOptions } from '@/lib/better-all';
 
-// Singleton clients - initialized lazily and reused across requests
-let _searchClients: {
+// Keys the user can configure in Settings, overriding the server env vars.
+export interface SearchProviderKeys {
+  exa?: string;
+  firecrawl?: string;
+  tavily?: string;
+}
+
+// Singleton clients - initialized lazily and reused across requests when no
+// per-user override key is supplied.
+let _searchClients: SearchClients | null = null;
+
+interface SearchClients {
   exa: Exa;
   parallel: Parallel;
   firecrawl: FirecrawlApp;
-} | null = null;
+  tavily: ReturnType<typeof tavily>;
+}
 
-function getSearchClients() {
+function getSearchClients(userKeys?: SearchProviderKeys): SearchClients {
+  // A user-supplied key takes priority; build a request-scoped client rather
+  // than mutating/caching the shared singleton.
+  if (userKeys?.exa || userKeys?.firecrawl || userKeys?.tavily) {
+    const base = getSearchClients();
+    return {
+      exa: userKeys.exa ? new Exa(userKeys.exa) : base.exa,
+      parallel: base.parallel,
+      firecrawl: userKeys.firecrawl ? new FirecrawlApp({ apiKey: userKeys.firecrawl }) : base.firecrawl,
+      tavily: userKeys.tavily ? tavily({ apiKey: userKeys.tavily }) : base.tavily,
+    };
+  }
+
   if (!_searchClients) {
     _searchClients = {
       exa: new Exa(serverEnv.EXA_API_KEY),
       parallel: new Parallel({ apiKey: serverEnv.PARALLEL_API_KEY }),
       firecrawl: new FirecrawlApp({ apiKey: serverEnv.FIRECRAWL_API_KEY }),
+      tavily: tavily({ apiKey: serverEnv.TAVILY_API_KEY }),
     };
   }
   return _searchClients;
@@ -439,6 +464,111 @@ class FirecrawlSearchStrategy implements SearchStrategy {
   }
 }
 
+// Tavily search strategy
+class TavilySearchStrategy implements SearchStrategy {
+  constructor(private tavilyClient: ReturnType<typeof tavily>) {}
+
+  async search(
+    queries: string[],
+    options: {
+      maxResults: number[];
+      topics: ('general' | 'news')[];
+      quality: ('default' | 'best')[];
+      startDates?: (string | null)[];
+      dataStream?: UIMessageStreamWriter<ChatMessage>;
+    },
+  ) {
+    const searchPromises = queries.map(async (query, index) => {
+      const currentTopic = options.topics[index] || options.topics[0] || 'general';
+      const currentMaxResults = options.maxResults[index] || options.maxResults[0] || 10;
+      const currentQuality = options.quality[index] || options.quality[0] || 'default';
+      const currentStartDate = options.startDates?.[index] || options.startDates?.[0] || null;
+
+      try {
+        options.dataStream?.write({
+          type: 'data-query_completion',
+          data: {
+            query,
+            index,
+            total: queries.length,
+            status: 'started',
+            resultsCount: 0,
+            imagesCount: 0,
+          },
+        });
+
+        const response = await this.tavilyClient.search(query, {
+          searchDepth: currentQuality === 'best' ? 'advanced' : 'basic',
+          topic: currentTopic === 'news' ? 'news' : 'general',
+          maxResults: currentMaxResults,
+          includeImages: true,
+          includeImageDescriptions: true,
+          ...(currentStartDate && { startDate: currentStartDate }),
+        });
+
+        const results = (response.results || []).map((r) => ({
+          url: r.url,
+          title: cleanTitle(r.title || ''),
+          content: (r.content || '').substring(0, 1000),
+          publishedDate: r.publishedDate,
+        }));
+
+        const images = (response.images || [])
+          .filter((img) => img.url)
+          .map((img) => ({
+            url: img.url,
+            description: img.description || '',
+          }));
+
+        options.dataStream?.write({
+          type: 'data-query_completion',
+          data: {
+            query,
+            index,
+            total: queries.length,
+            status: 'completed',
+            resultsCount: results.length,
+            imagesCount: images.length,
+          },
+        });
+
+        return {
+          query,
+          results: deduplicateByDomainAndUrl(results),
+          images: images.filter((img) => img.url && img.description),
+        };
+      } catch (error) {
+        console.error(`Tavily search error for query "${query}":`, error);
+
+        options.dataStream?.write({
+          type: 'data-query_completion',
+          data: {
+            query,
+            index,
+            total: queries.length,
+            status: 'error',
+            resultsCount: 0,
+            imagesCount: 0,
+          },
+        });
+
+        return {
+          query,
+          results: [],
+          images: [],
+        };
+      }
+    });
+
+    const searchMap = await all(
+      Object.fromEntries(searchPromises.map((promise, index) => [`q:${index}`, async () => promise])),
+      getBetterAllOptions(),
+    );
+    const searchResults = queries.map((_, index) => searchMap[`q:${index}`]);
+    return { searches: searchResults };
+  }
+}
+
 // Exa search strategy
 class ExaSearchStrategy implements SearchStrategy {
   constructor(
@@ -593,11 +723,11 @@ class ExaSearchStrategy implements SearchStrategy {
 }
 
 // Search provider factory
-const WEB_SEARCH_PROVIDERS = ['exa', 'parallel', 'firecrawl'] as const;
+const WEB_SEARCH_PROVIDERS = ['exa', 'parallel', 'firecrawl', 'tavily'] as const;
 export type WebSearchProvider = (typeof WEB_SEARCH_PROVIDERS)[number];
 
 const normalizeWebSearchProvider = (provider: string): WebSearchProvider => {
-  if (provider === 'parallel' || provider === 'firecrawl' || provider === 'exa') {
+  if (provider === 'parallel' || provider === 'firecrawl' || provider === 'exa' || provider === 'tavily') {
     return provider;
   }
   return 'exa';
@@ -609,12 +739,14 @@ const createSearchStrategy = (
     exa: Exa;
     parallel: Parallel;
     firecrawl: FirecrawlApp;
+    tavily: ReturnType<typeof tavily>;
   },
 ): SearchStrategy => {
   const strategies = {
     parallel: () => new ParallelSearchStrategy(clients.parallel, clients.firecrawl),
     firecrawl: () => new FirecrawlSearchStrategy(clients.firecrawl),
     exa: () => new ExaSearchStrategy(clients.exa, clients.firecrawl),
+    tavily: () => new TavilySearchStrategy(clients.tavily),
   };
 
   return strategies[provider]();
@@ -623,6 +755,7 @@ const createSearchStrategy = (
 export function webSearchTool(
   dataStream?: UIMessageStreamWriter<ChatMessage> | undefined,
   searchProvider: WebSearchProvider = 'exa',
+  userKeys?: SearchProviderKeys,
 ) {
   return tool({
     description: `This is the default tool of the app to be used to search the web for information with multiple queries(5-10), max results(15-20), topics, and quality.
@@ -697,8 +830,9 @@ export function webSearchTool(
       quality?: ('default' | 'best' | undefined)[];
       startDates?: (string | null | undefined)[];
     }) => {
-      // Use singleton clients (initialized at module level for reuse)
-      const clients = getSearchClients();
+      // Use singleton clients (initialized at module level for reuse), unless
+      // the user has configured their own provider key in Settings.
+      const clients = getSearchClients(userKeys);
 
       console.log('Queries:', queries);
       console.log('Max Results:', maxResults);

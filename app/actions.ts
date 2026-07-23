@@ -262,8 +262,6 @@ export async function getUserCountryCode() {
 export async function suggestQuestions(history: any[]) {
   'use server';
 
-  console.log(history);
-
   const { output } = await generateText({
     model: scira.languageModel('scira-follow-up'),
     providerOptions: {
@@ -397,8 +395,6 @@ Output requirements:
       prompt: raw,
     });
 
-    console.log('Enhanced text: ', text);
-
     return { success: true, enhanced: text.trim() };
   } catch (error) {
     console.error('Error enhancing prompt:', error);
@@ -446,6 +442,8 @@ export async function getRecentChats(
     updatedAt: Date;
     isPinned: boolean;
     visibility: 'public' | 'private';
+    projectId: string | null;
+    projectName: string | null;
   }>;
   hasMore: boolean;
 }> {
@@ -559,17 +557,12 @@ export async function bulkDeleteChats(chatIds: string[]) {
 export async function updateChatVisibility(chatId: string, visibility: 'private' | 'public') {
   'use server';
 
-  console.log('🔄 updateChatVisibility called with:', { chatId, visibility });
-
   if (!chatId) {
-    console.error('❌ updateChatVisibility: No chatId provided');
     throw new Error('Chat ID is required');
   }
 
   try {
-    console.log('📡 Calling updateChatVisibilityById with:', { chatId, visibility });
     const result = await updateChatVisibilityById({ chatId, visibility });
-    console.log('✅ updateChatVisibilityById successful, result:', result);
 
     // Return a serializable plain object instead of raw database result
     return {
@@ -579,12 +572,7 @@ export async function updateChatVisibility(chatId: string, visibility: 'private'
       rowCount: result?.rowCount || 0,
     };
   } catch (error) {
-    console.error('❌ Error in updateChatVisibility:', {
-      chatId,
-      visibility,
-      error: error instanceof Error ? error.message : error,
-      stack: error instanceof Error ? error.stack : undefined,
-    });
+    console.error('Error in updateChatVisibility:', error);
     throw error;
   }
 }
@@ -620,7 +608,6 @@ export async function deleteTrailingMessages({ id }: { id: string }) {
   'use server';
   try {
     const [message] = await getMessageById({ id });
-    console.log('Message: ', message);
 
     if (!message) {
       console.error(`No message found with id: ${id}`);
@@ -631,8 +618,6 @@ export async function deleteTrailingMessages({ id }: { id: string }) {
       chatId: message.chatId,
       timestamp: message.createdAt,
     });
-
-    console.log(`Successfully deleted trailing messages after message ID: ${id}`);
   } catch (error) {
     console.error(`Error deleting trailing messages: ${error}`);
     throw error; // Re-throw to allow caller to handle
@@ -873,32 +858,10 @@ export async function previewMaxUpgrade() {
       return { success: false, error: 'Active Dodo Pro subscription not found' };
     }
 
-    console.log('ℹ️ [UPGRADE] previewMaxUpgrade selected subscription:', {
-      userId: user.id,
-      subscriptionId: activeDodoProSub.id,
-      productId: activeDodoProSub.productId,
-      status: activeDodoProSub.status,
-      amount: activeDodoProSub.amount,
-      currency: activeDodoProSub.currency,
-      interval: activeDodoProSub.interval,
-      currentPeriodStart: activeDodoProSub.currentPeriodStart,
-      currentPeriodEnd: activeDodoProSub.currentPeriodEnd,
-      targetProductId: maxProductId,
-    });
-
     const preview = await dodoPayments.subscriptions.previewChangePlan(activeDodoProSub.id, {
       product_id: maxProductId,
       quantity: 1,
       proration_billing_mode: 'prorated_immediately',
-    });
-
-    console.log('ℹ️ [UPGRADE] previewMaxUpgrade Dodo preview summary:', {
-      subscriptionId: activeDodoProSub.id,
-      totalAmount: preview.immediate_charge.summary.total_amount,
-      currency: preview.immediate_charge.summary.currency,
-      settlementAmount: preview.immediate_charge.summary.settlement_amount,
-      settlementCurrency: preview.immediate_charge.summary.settlement_currency,
-      lineItems: preview.immediate_charge.line_items,
     });
 
     return {
@@ -961,19 +924,6 @@ export async function upgradeToMax() {
       if (!activeDodoProSub?.id) {
         return { success: false, error: 'Active Dodo Pro subscription not found' };
       }
-
-      console.log('ℹ️ [UPGRADE] upgradeToMax selected subscription:', {
-        userId: user.id,
-        subscriptionId: activeDodoProSub.id,
-        productId: activeDodoProSub.productId,
-        status: activeDodoProSub.status,
-        amount: activeDodoProSub.amount,
-        currency: activeDodoProSub.currency,
-        interval: activeDodoProSub.interval,
-        currentPeriodStart: activeDodoProSub.currentPeriodStart,
-        currentPeriodEnd: activeDodoProSub.currentPeriodEnd,
-        targetProductId: maxProductId,
-      });
 
       await dodoPayments.subscriptions.changePlan(activeDodoProSub.id, {
         product_id: maxProductId,
@@ -1120,16 +1070,12 @@ export async function getUserMessageCount(providedUser?: User | null) {
     const cacheKey = createMessageCountKey(user.id);
     const cached = usageCountCache.get(cacheKey);
     if (cached !== null) {
-      console.log('⏱️ [USAGE] getUserMessageCount: cache hit');
       return { count: cached, error: null };
     }
 
-    const start = Date.now();
     const count = await getMessageCount({
       userId: user.id,
     });
-    const durationMs = Date.now() - start;
-    console.log(`⏱️ [USAGE] getUserMessageCount: DB usage lookup took ${durationMs}ms`);
 
     // Cache the result
     usageCountCache.set(cacheKey, count);
@@ -1154,16 +1100,12 @@ export async function getUserExtremeSearchCount(providedUser?: User | null) {
     const cacheKey = createExtremeCountKey(user.id);
     const cached = usageCountCache.get(cacheKey);
     if (cached !== null) {
-      console.log('⏱️ [USAGE] getUserExtremeSearchCount: cache hit');
       return { count: cached, error: null };
     }
 
-    const start = Date.now();
     const count = await getExtremeSearchCount({
       userId: user.id,
     });
-    const durationMs = Date.now() - start;
-    console.log(`⏱️ [USAGE] getUserExtremeSearchCount: DB usage lookup took ${durationMs}ms`);
 
     // Cache the result
     usageCountCache.set(cacheKey, count);
@@ -1212,16 +1154,12 @@ export async function getExtremeSearchUsageCount(providedUser?: User | null) {
     const cacheKey = createExtremeCountKey(user.id);
     const cached = usageCountCache.get(cacheKey);
     if (cached !== null) {
-      console.log('⏱️ [USAGE] getExtremeSearchUsageCount: cache hit');
       return { count: cached, error: null };
     }
 
-    const start = Date.now();
     const count = await getExtremeSearchCount({
       userId: user.id,
     });
-    const durationMs = Date.now() - start;
-    console.log(`⏱️ [USAGE] getExtremeSearchUsageCount: DB usage lookup took ${durationMs}ms`);
 
     // Cache the result
     usageCountCache.set(cacheKey, count);
@@ -1287,16 +1225,12 @@ export async function getAnthropicUsageCountAction(providedUser?: User | null) {
     const cacheKey = createAnthropicCountKey(user.id);
     const cached = usageCountCache.get(cacheKey);
     if (cached !== null) {
-      console.log('⏱️ [USAGE] getAnthropicUsageCountAction: cache hit');
       return { count: cached, error: null };
     }
 
-    const start = Date.now();
     const count = await getAnthropicUsageCount({
       userId: user.id,
     });
-    const durationMs = Date.now() - start;
-    console.log(`⏱️ [USAGE] getAnthropicUsageCountAction: DB usage lookup took ${durationMs}ms`);
 
     usageCountCache.set(cacheKey, count);
 
@@ -1319,16 +1253,12 @@ export async function getAgentModeUsageCountAction(providedUser?: User | null) {
     const cacheKey = createAgentModeCountKey(user.id);
     const cached = usageCountCache.get(cacheKey);
     if (cached !== null) {
-      console.log('⏱️ [USAGE] getAgentModeUsageCountAction: cache hit');
       return { count: cached, error: null };
     }
 
-    const start = Date.now();
     const count = await getAgentModeRequestCountForCurrentMonth({
       userId: user.id,
     });
-    const durationMs = Date.now() - start;
-    console.log(`⏱️ [USAGE] getAgentModeUsageCountAction: DB usage lookup took ${durationMs}ms`);
 
     usageCountCache.set(cacheKey, count);
 
@@ -1385,14 +1315,10 @@ export async function getGoogleUsageCountAction(providedUser?: User | null) {
     const cacheKey = createGoogleCountKey(user.id);
     const cached = usageCountCache.get(cacheKey);
     if (cached !== null) {
-      console.log('⏱️ [USAGE] getGoogleUsageCountAction: cache hit');
       return { count: cached, error: null };
     }
 
-    const start = Date.now();
     const count = await getGoogleUsageCount({ userId: user.id });
-    const durationMs = Date.now() - start;
-    console.log(`⏱️ [USAGE] getGoogleUsageCountAction: DB usage lookup took ${durationMs}ms`);
 
     usageCountCache.set(cacheKey, count);
     return { count, error: null };
@@ -1799,8 +1725,6 @@ Based on your analysis, provide your response in the following JSON formats if y
       resolvedModel = visionRoute?.model || 'scira-default';
     }
 
-    console.log('Resolved model:', resolvedModel);
-
     return {
       success: true,
       model: resolvedModel,
@@ -2044,8 +1968,6 @@ export async function createScheduledLookout({
       searchMode,
     });
 
-    console.log('📝 Created lookout in database:', lookout.id, 'Now scheduling with QStash...');
-
     // Small delay to ensure database transaction is committed
     await new Promise((resolve) => setTimeout(resolve, 100));
 
@@ -2053,9 +1975,6 @@ export async function createScheduledLookout({
     if (lookout.id) {
       try {
         if (frequency === 'once') {
-          console.log('⏰ Creating QStash one-time execution for lookout:', lookout.id);
-          console.log('📅 Scheduled time:', nextRunAt.toISOString());
-
           const delay = Math.floor((nextRunAt.getTime() - Date.now()) / 1000); // Delay in seconds
           const minimumDelay = Math.max(delay, 5); // At least 5 seconds to ensure DB consistency
 
@@ -2065,7 +1984,7 @@ export async function createScheduledLookout({
               url:
                 process.env.NODE_ENV === 'development'
                   ? process.env.NGROK_URL + '/api/lookout'
-                  : `https://scira.ai/api/lookout`,
+                  : `${process.env.NEXT_PUBLIC_APP_URL}/api/lookout`,
               body: JSON.stringify({
                 lookoutId: lookout.id,
                 prompt,
@@ -2077,29 +1996,18 @@ export async function createScheduledLookout({
               delay: minimumDelay,
             });
 
-            console.log(
-              '✅ QStash one-time execution scheduled for lookout:',
-              lookout.id,
-              'with delay:',
-              minimumDelay,
-              'seconds',
-            );
-
             // For consistency, we don't store a qstashScheduleId for one-time executions
             // since they use the publish API instead of schedules API
           } else {
             throw new Error('Cannot schedule for a time in the past');
           }
         } else {
-          console.log('⏰ Creating QStash recurring schedule for lookout:', lookout.id);
-          console.log('📅 Cron schedule with timezone:', cronSchedule);
-
           const scheduleResponse = await qstash.schedules.create({
             // if dev env use localhost:3000/api/lookout, else use scira.ai/api/lookout
             destination:
               process.env.NODE_ENV === 'development'
                 ? process.env.NGROK_URL + '/api/lookout'
-                : `https://scira.ai/api/lookout`,
+                : `${process.env.NEXT_PUBLIC_APP_URL}/api/lookout`,
             method: 'POST',
             cron: cronSchedule,
             body: JSON.stringify({
@@ -2111,8 +2019,6 @@ export async function createScheduledLookout({
               'Content-Type': 'application/json',
             },
           });
-
-          console.log('✅ QStash recurring schedule created:', scheduleResponse.scheduleId, 'for lookout:', lookout.id);
 
           // Update lookout with QStash schedule ID
           await updateLookout({
@@ -2292,16 +2198,13 @@ export async function updateLookoutAction({
         // Delete old schedule
         await qstash.schedules.delete(lookout.qstashScheduleId);
 
-        console.log('⏰ Recreating QStash schedule for lookout:', id);
-        console.log('📅 Updated cron schedule with timezone:', cronSchedule);
-
         // Create new schedule with updated cron
         const scheduleResponse = await qstash.schedules.create({
           // if dev env use localhost:3000/api/lookout, else use scira.ai/api/lookout
           destination:
             process.env.NODE_ENV === 'development'
               ? process.env.NGROK_URL + '/api/lookout'
-              : `https://scira.ai/api/lookout`,
+              : `${process.env.NEXT_PUBLIC_APP_URL}/api/lookout`,
           method: 'POST',
           cron: cronSchedule,
           body: JSON.stringify({
@@ -2409,7 +2312,7 @@ export async function testLookoutAction({ id }: { id: string }) {
         ? process.env.NGROK_URL
           ? process.env.NGROK_URL + '/api/lookout'
           : 'http://localhost:3000/api/lookout'
-        : `https://scira.ai/api/lookout`;
+        : `${process.env.NEXT_PUBLIC_APP_URL}/api/lookout`;
 
     const response = await fetch(lookoutUrl, {
       method: 'POST',

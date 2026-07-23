@@ -32,7 +32,8 @@ export async function proxy(request: NextRequest) {
 
   const sessionCookie = getSessionCookie(request);
 
-  if (pathname === '/settings' && !sessionCookie) {
+  // The search workspace is the main application surface and requires a session.
+  if (pathname === '/' && !sessionCookie) {
     return NextResponse.redirect(new URL('/sign-in', request.url));
   }
 

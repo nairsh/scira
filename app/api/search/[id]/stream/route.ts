@@ -13,7 +13,7 @@ import { getBetterAllOptions } from '@/lib/better-all';
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id: chatId } = await params;
 
-  const clients = getResumableStreamClients();
+  const clients = await getResumableStreamClients();
   const resumeRequestedAt = new Date();
 
   if (!clients) {
@@ -28,7 +28,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
   const { session, chat, streamIds } = await all(
     {
       async session() {
-        return auth.api.getSession(req);
+        return auth.api.getSession({ headers: req.headers });
       },
       async chat() {
         return getChatById({ id: chatId }).catch(() => null);

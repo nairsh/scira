@@ -2684,7 +2684,7 @@ export const models: Model[] = [
 // self-hosted/local-first build. Set to false to restore sign-in requirements
 // and Pro/Max model gating (also see AUTH_DISABLED in app/api/search/route.ts
 // and the protected routes in proxy.ts).
-export const AUTH_DISABLED = true;
+export const AUTH_DISABLED = false;
 
 // Helper functions for model access checks
 export function getModelConfig(modelValue: string) {

@@ -262,7 +262,7 @@ const ChatInterface = memo(
       false,
     );
 
-    const [searchProvider, _] = useLocalStorage<'exa' | 'parallel' | 'firecrawl'>('scira-search-provider', 'firecrawl');
+    const [searchProvider, _] = useLocalStorage<'exa' | 'parallel' | 'firecrawl' | 'tavily'>('scira-search-provider', 'firecrawl');
 
     const [extremeSearchModel] = useLocalStorage<
       'scira-ext-1' | 'scira-ext-2' | 'scira-ext-4' | 'scira-ext-5' | 'scira-ext-6' | 'scira-ext-7' | 'scira-ext-8'
@@ -305,25 +305,32 @@ const ChatInterface = memo(
         createdAt?: Date;
         updatedAt?: Date;
         isPinned?: boolean;
+        projectId?: string | null;
+        projectName?: string | null;
       }) => {
         if (!user?.id) return;
 
         queryClient.setQueryData(['recent-chats', user.id], (existing: any) => {
           const now = new Date();
+          const currentChats = Array.isArray(existing?.chats) ? existing.chats : [];
+          const previous = currentChats.find((chat: any) => chat.id === chatMeta.id);
           const nextChat = {
             id: chatMeta.id,
-            title: chatMeta.title ?? 'New Chat',
-            createdAt: chatMeta.createdAt ?? now,
+            title: chatMeta.title ?? previous?.title ?? 'New Chat',
+            createdAt: chatMeta.createdAt ?? previous?.createdAt ?? now,
             updatedAt: chatMeta.updatedAt ?? now,
-            isPinned: chatMeta.isPinned ?? false,
-            visibility: chatMeta.visibility ?? chatState.selectedVisibilityType,
+            isPinned: chatMeta.isPinned ?? previous?.isPinned ?? false,
+            visibility: chatMeta.visibility ?? previous?.visibility ?? chatState.selectedVisibilityType,
+            projectId:
+              chatMeta.projectId !== undefined ? chatMeta.projectId : (previous?.projectId ?? null),
+            projectName:
+              chatMeta.projectName !== undefined ? chatMeta.projectName : (previous?.projectName ?? null),
           };
 
           if (!existing) {
             return { chats: [nextChat], hasMore: false };
           }
 
-          const currentChats = Array.isArray(existing.chats) ? existing.chats : [];
           return {
             ...existing,
             chats: [nextChat, ...currentChats.filter((chat: any) => chat.id !== nextChat.id)],
@@ -648,8 +655,15 @@ const ChatInterface = memo(
     councilModelsRef.current = councilModels;
     const isTemporaryChatRef = useRef(isTemporaryChat);
     const reasoningEffortRef = useRef(effectiveReasoningEffort);
+    // Latch project id for this new chat so rewriting the URL to /search/<id>
+    // (which drops ?project=) cannot strip project association mid-request.
     const projectIdRef = useRef(projectParam);
-    projectIdRef.current = projectParam;
+    if (projectParam) {
+      projectIdRef.current = projectParam;
+    } else if (initialChatId) {
+      // Existing chats resolve project from the server; clear any stale latch.
+      projectIdRef.current = '';
+    }
 
     // Update refs whenever state changes - this ensures we always have current values
     selectedModelRef.current = effectiveSelectedModel;
@@ -759,6 +773,8 @@ const ChatInterface = memo(
               id: chatId,
               title: titleData.title,
               updatedAt: new Date(),
+              projectId: titleData.projectId ?? undefined,
+              projectName: titleData.projectName ?? undefined,
             });
           }
         }

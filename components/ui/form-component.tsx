@@ -88,7 +88,7 @@ import { ChatMessage, type CouncilModelChoice } from '@/lib/types';
 import { useLocation } from '@/hooks/use-location';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { useSyncedPreferences } from '@/hooks/use-synced-preferences';
-import { useAvailableModels, useModelAvailability } from '@/hooks/use-provider-keys';
+import { useAvailableModels, useModelAvailability, useProviderModelCatalogs } from '@/hooks/use-provider-keys';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { CONNECTOR_CONFIGS, CONNECTOR_ICONS, type ConnectorProvider } from '@/lib/connectors';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -438,7 +438,9 @@ interface ModelSwitcherProps {
   autoRoutedModel?: { model: string; route: string } | null;
   inputRef?: React.RefObject<HTMLTextAreaElement | null>;
   multiSelectModels?: CouncilModelChoice[];
-  setMultiSelectModels?: (models: CouncilModelChoice[]) => void;
+  setMultiSelectModels?: (
+    models: CouncilModelChoice[] | ((prev: CouncilModelChoice[]) => CouncilModelChoice[]),
+  ) => void;
   maxMultiSelectModels?: number;
 }
 
@@ -469,6 +471,7 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
     // the provider is enabled, and the model itself is enabled in Settings.
     const { isModelProviderConfigured, isModelEnabled, isLoading: isAvailabilityLoading } = useModelAvailability();
     const mergedModels = useAvailableModels();
+    const { isFetched: catalogsFetched, isFetching: catalogsFetching } = useProviderModelCatalogs();
 
     const notifyMissingKey = useCallback((providerName: string) => {
       sileo.error({
@@ -585,6 +588,51 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
       () => new Map((multiSelectModels || []).map((choice) => [choice.model, choice])),
       [multiSelectModels],
     );
+
+    // Drop stale council selections that no longer exist in the picker (e.g. catalog
+    // models from a disabled provider, renamed ids, or localStorage leftovers).
+    // Those ghosts still counted toward the 4-model cap and were sent to the API.
+    useEffect(() => {
+      if (!isMultiSelectMode || !multiSelectModels || !setMultiSelectModels) return;
+      if (isAvailabilityLoading || !catalogsFetched || catalogsFetching) return;
+
+      const availableIds = new Set(availableModels.map((model) => model.value));
+      const seen = new Set<string>();
+      const next: CouncilModelChoice[] = [];
+      for (const choice of multiSelectModels) {
+        if (!choice?.model || typeof choice.model !== 'string') continue;
+        if (!availableIds.has(choice.model)) continue;
+        if (seen.has(choice.model)) continue;
+        seen.add(choice.model);
+        next.push({
+          model: choice.model,
+          reasoning: Boolean(choice.reasoning),
+          label: choice.label,
+        });
+      }
+
+      const unchanged =
+        next.length === multiSelectModels.length &&
+        next.every((choice, index) => {
+          const prev = multiSelectModels[index];
+          return (
+            prev?.model === choice.model &&
+            Boolean(prev?.reasoning) === Boolean(choice.reasoning) &&
+            (prev?.label || '') === (choice.label || '')
+          );
+        });
+      if (!unchanged) {
+        setMultiSelectModels(next);
+      }
+    }, [
+      availableModels,
+      catalogsFetched,
+      catalogsFetching,
+      isAvailabilityLoading,
+      isMultiSelectMode,
+      multiSelectModels,
+      setMultiSelectModels,
+    ]);
 
     const normalizeText = useCallback((input: string): string => {
       return input
@@ -961,16 +1009,12 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
 
       // If current model is restricted in user's region, switch to default
       if (isCurrentModelRestricted && selectedModel !== 'scira-default') {
-        console.log(
-          `Auto-switching from restricted model '${selectedModel}' to 'scira-default' - model not available in region ${countryCode}`,
-        );
         setSelectedModel('scira-default');
         return;
       }
 
       // If current model requires max but user is not max, switch to default
       if (user && currentModelExists && currentModelRequiresMax && !isMaxUser && selectedModel !== 'scira-default') {
-        console.log(`Auto-switching from max model '${selectedModel}' to 'scira-default' - user lost max access`);
         setSelectedModel('scira-default');
         return;
       }
@@ -985,7 +1029,6 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
         !isProUser &&
         selectedModel !== 'scira-default'
       ) {
-        console.log(`Auto-switching from pro model '${selectedModel}' to 'scira-default' - user lost pro access`);
         setSelectedModel('scira-default');
       }
     }, [selectedModel, isProUser, isMaxUser, isSubscriptionLoading, setSelectedModel, countryCode, user, currentModel]);
@@ -1031,7 +1074,6 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
           return;
         }
 
-        console.log('Selected model:', model.value);
         setSelectedModel(model.value.trim());
         haptics.trigger('selection');
 
@@ -1055,26 +1097,39 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
 
     const handleMultiModelToggle = useCallback(
       (model: (typeof models)[0]) => {
-        if (!multiSelectModels || !setMultiSelectModels) return;
+        if (!setMultiSelectModels) return;
         haptics.trigger('selection');
 
-        if (multiSelectedByModel.has(model.value)) {
-          setMultiSelectModels(multiSelectModels.filter((choice) => choice.model !== model.value));
-          return;
-        }
+        setMultiSelectModels((prev) => {
+          const current = Array.isArray(prev) ? prev : [];
+          if (current.some((choice) => choice.model === model.value)) {
+            return current.filter((choice) => choice.model !== model.value);
+          }
 
-        if (multiSelectModels.length >= maxMultiSelectModels) {
-          haptics.trigger('warning');
-          sileo.error({ title: `Model council supports up to ${maxMultiSelectModels} models` });
-          return;
-        }
+          if (current.length >= maxMultiSelectModels) {
+            haptics.trigger('warning');
+            sileo.error({ title: `Model council supports up to ${maxMultiSelectModels} models` });
+            return current;
+          }
 
-        setMultiSelectModels([
-          ...multiSelectModels,
-          { model: model.value, reasoning: false, label: model.label },
-        ]);
+          // Dedupe by model id in case localStorage already has duplicates.
+          const withoutDupes = current.filter((choice) => choice.model !== model.value);
+          return [...withoutDupes, { model: model.value, reasoning: false, label: model.label }];
+        });
       },
-      [haptics, maxMultiSelectModels, multiSelectModels, multiSelectedByModel, setMultiSelectModels],
+      [haptics, maxMultiSelectModels, setMultiSelectModels],
+    );
+
+    const handleRemoveMultiModel = useCallback(
+      (modelValue: string) => {
+        if (!setMultiSelectModels) return;
+        haptics.trigger('selection');
+        setMultiSelectModels((prev) => {
+          const current = Array.isArray(prev) ? prev : [];
+          return current.filter((choice) => choice.model !== modelValue);
+        });
+      },
+      [haptics, setMultiSelectModels],
     );
 
     // Get providers that have models in the current filtered set
@@ -1601,6 +1656,50 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
               </div>
             )}
 
+            {/* Always list multi-select choices so provider filters can't hide active members */}
+            {isMultiSelectMode && (multiSelectModels?.length ?? 0) > 0 && (
+              <div className="mx-2 mb-1.5 px-2 py-1.5 rounded-md border border-primary/15 bg-primary/5 shrink-0">
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="text-[10px] font-medium text-primary/80 uppercase tracking-wider">
+                    Selected
+                  </span>
+                  <span className="text-[10px] text-muted-foreground/70 tabular-nums">
+                    {multiSelectModels!.length}/{maxMultiSelectModels}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {multiSelectModels!.map((choice) => {
+                    const resolved =
+                      availableModels.find((model) => model.value === choice.model) ||
+                      getModelConfig(choice.model);
+                    const label = choice.label || resolved?.label || choice.model;
+                    const provider =
+                      resolved?.provider || getModelProvider(choice.model, label);
+                    const isOrphan = !resolved;
+                    return (
+                      <button
+                        key={choice.model}
+                        type="button"
+                        onClick={() => handleRemoveMultiModel(choice.model)}
+                        title={isOrphan ? `${label} (unavailable — click to remove)` : `Remove ${label}`}
+                        className={cn(
+                          'inline-flex items-center gap-1 max-w-full pl-1.5 pr-1 py-0.5 rounded-full text-[10px] font-medium',
+                          'border transition-colors',
+                          isOrphan
+                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+                            : 'border-border/60 bg-background/80 text-foreground/80 hover:border-destructive/40 hover:text-destructive',
+                        )}
+                      >
+                        <ProviderIcon provider={provider} size={10} className="shrink-0 opacity-80" />
+                        <span className="truncate">{label}</span>
+                        <X className="size-2.5 shrink-0 opacity-60" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             {/* Model List */}
             <div
               ref={modelListRef}
@@ -1641,9 +1740,15 @@ const ModelSwitcher: React.FC<ModelSwitcherProps> = React.memo(
       currentModel?.provider || (currentModel ? getModelProvider(currentModel.value, currentModel.label) : undefined);
     const multiSelectedModels = useMemo(
       () =>
-        (multiSelectModels || [])
-          .map((choice) => availableModels.find((model) => model.value === choice.model) || getModelConfig(choice.model))
-          .filter(Boolean) as Array<Pick<Model, 'value' | 'label' | 'provider'>>,
+        (multiSelectModels || []).map((choice) => {
+          const resolved =
+            availableModels.find((model) => model.value === choice.model) || getModelConfig(choice.model);
+          return {
+            value: choice.model,
+            label: choice.label || resolved?.label || choice.model,
+            provider: resolved?.provider || getModelProvider(choice.model, choice.label || choice.model),
+          } satisfies Pick<Model, 'value' | 'label' | 'provider'>;
+        }),
       [availableModels, multiSelectModels],
     );
 
@@ -2533,7 +2638,9 @@ interface FormComponentProps {
   isMultiAgentModeEnabled?: boolean;
   setIsMultiAgentModeEnabled?: (value: boolean | ((prev: boolean) => boolean)) => void;
   councilModels?: CouncilModelChoice[];
-  setCouncilModels?: (models: CouncilModelChoice[]) => void;
+  setCouncilModels?: (
+    models: CouncilModelChoice[] | ((prev: CouncilModelChoice[]) => CouncilModelChoice[]),
+  ) => void;
   autoRoutedModel?: { model: string; route: string } | null;
   onBeforeSubmit?: () => void;
 }
@@ -4755,8 +4862,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
 
   const uploadFile = useCallback(async (file: File): Promise<Attachment> => {
     try {
-      console.log('Uploading file:', file.name, file.type, file.size);
-
       // Step 1: Get presigned URL from our API
       const presignResponse = await fetch('/api/upload', {
         method: 'POST',
@@ -4792,7 +4897,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
         throw new Error(`Failed to upload file: ${uploadResponse.status}`);
       }
 
-      console.log('Upload successful:', url);
       return {
         name: file.name,
         contentType: file.type,
@@ -4814,14 +4918,8 @@ const FormComponent: React.FC<FormComponentProps> = ({
     async (event: React.ChangeEvent<HTMLInputElement>) => {
       const files = Array.from(event.target.files || []);
       if (files.length === 0) {
-        console.log('No files selected in file input');
         return;
       }
-
-      console.log(
-        'Files selected:',
-        files.map((f) => `${f.name} (${f.type})`),
-      );
 
       const imageFiles: File[] = [];
       const pdfFiles: File[] = [];
@@ -4860,10 +4958,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
       });
 
       if (unsupportedFiles.length > 0) {
-        console.log(
-          'Unsupported files:',
-          unsupportedFiles.map((f) => `${f.name} (${f.type})`),
-        );
         sileo.error({
           title: `Some files are not supported`,
           description: unsupportedFiles.map((f) => f.name).join(', '),
@@ -4872,10 +4966,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
       }
 
       if (blockedPdfFiles.length > 0) {
-        console.log(
-          'Blocked PDF files for non-Pro user:',
-          blockedPdfFiles.map((f) => f.name),
-        );
         sileo.error({
           title: 'PDF uploads require Pro subscription',
           description: 'Upgrade to access PDF analysis',
@@ -4884,7 +4974,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
       }
 
       if (imageFiles.length === 0 && pdfFiles.length === 0 && documentFiles.length === 0) {
-        console.log('No supported files found');
         event.target.value = '';
         return;
       }
@@ -4892,11 +4981,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
       // PDFs are always processed via file_query_search tool (works with any model)
       // No need to switch models - PDF content is extracted and searched via the tool
       let validFiles: File[] = [...imageFiles, ...documentFiles, ...pdfFiles];
-
-      console.log(
-        'Valid files for upload:',
-        validFiles.map((f) => f.name),
-      );
 
       const totalAttachments = attachments.length + validFiles.length;
       if (totalAttachments > MAX_FILES) {
@@ -4914,21 +4998,15 @@ const FormComponent: React.FC<FormComponentProps> = ({
       setUploadQueue(validFiles.map((file) => file.name));
 
       try {
-        console.log('Starting upload of', validFiles.length, 'files');
-
         const uploadedAttachments: Attachment[] = [];
         for (const file of validFiles) {
           try {
-            console.log(`Uploading file: ${file.name} (${file.type})`);
             const attachment = await uploadFile(file);
             uploadedAttachments.push(attachment);
-            console.log(`Successfully uploaded: ${file.name}`);
           } catch (err) {
             console.error(`Failed to upload ${file.name}:`, err);
           }
         }
-
-        console.log('Upload completed for', uploadedAttachments.length, 'files');
 
         if (uploadedAttachments.length > 0) {
           setAttachments((currentAttachments) => [...currentAttachments, ...uploadedAttachments]);
@@ -5021,10 +5099,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
       setIsDragging(false);
 
       const allFiles = Array.from(e.dataTransfer.files);
-      console.log(
-        'Raw files dropped:',
-        allFiles.map((f) => `${f.name} (${f.type})`),
-      );
 
       if (allFiles.length === 0) {
         sileo.error({ title: 'No files detected in drop' });
@@ -5049,8 +5123,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
       ];
 
       allFiles.forEach((file) => {
-        console.log(`Processing file: ${file.name} (${file.type})`);
-
         if (file.size > getMaxSizeForFile(file)) {
           oversizedFiles.push(file);
           return;
@@ -5071,31 +5143,15 @@ const FormComponent: React.FC<FormComponentProps> = ({
         }
       });
 
-      console.log(
-        `Images: ${imageFiles.length}, PDFs: ${pdfFiles.length}, Documents: ${documentFiles.length}, Unsupported: ${unsupportedFiles.length}, Oversized: ${oversizedFiles.length}`,
-      );
-
       if (unsupportedFiles.length > 0) {
-        console.log(
-          'Unsupported files:',
-          unsupportedFiles.map((f) => `${f.name} (${f.type})`),
-        );
         sileo.error({ title: `Some files not supported: ${unsupportedFiles.map((f) => f.name).join(', ')}` });
       }
 
       if (oversizedFiles.length > 0) {
-        console.log(
-          'Oversized files:',
-          oversizedFiles.map((f) => `${f.name} (${f.size} bytes)`),
-        );
         sileo.error({ title: `Some files exceed the 5MB limit: ${oversizedFiles.map((f) => f.name).join(', ')}` });
       }
 
       if (blockedPdfFiles.length > 0) {
-        console.log(
-          'Blocked PDF files for non-Pro user:',
-          blockedPdfFiles.map((f) => f.name),
-        );
         sileo.error({
           title: 'PDF uploads require Pro subscription',
           description: 'Upgrade to access PDF analysis',
@@ -5116,11 +5172,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
       // No need to switch models - PDF content is extracted and searched via the tool
       let validFiles: File[] = [...imageFiles, ...documentFiles, ...pdfFiles];
 
-      console.log(
-        'Files to upload:',
-        validFiles.map((f) => `${f.name} (${f.type})`),
-      );
-
       const totalAttachments = attachments.length + validFiles.length;
       if (totalAttachments > MAX_FILES) {
         sileo.error({ title: `You can only attach up to ${MAX_FILES} files.` });
@@ -5137,7 +5188,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
       const currentModelData = models.find((m) => m.value === selectedModel);
       if (!currentModelData?.vision && imageFiles.length > 0) {
         const visionModel = getFirstVisionModel();
-        console.log('Switching to vision model:', visionModel);
         setSelectedModel(visionModel);
       }
 
@@ -5146,21 +5196,15 @@ const FormComponent: React.FC<FormComponentProps> = ({
 
       setTimeout(async () => {
         try {
-          console.log('Beginning upload of', validFiles.length, 'files');
-
           const uploadedAttachments: Attachment[] = [];
           for (const file of validFiles) {
             try {
-              console.log(`Uploading file: ${file.name} (${file.type})`);
               const attachment = await uploadFile(file);
               uploadedAttachments.push(attachment);
-              console.log(`Successfully uploaded: ${file.name}`);
             } catch (err) {
               console.error(`Failed to upload ${file.name}:`, err);
             }
           }
-
-          console.log('Upload completed for', uploadedAttachments.length, 'files');
 
           if (uploadedAttachments.length > 0) {
             setAttachments((currentAttachments) => [...currentAttachments, ...uploadedAttachments]);
@@ -5201,10 +5245,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
       const oversizedFiles = files.filter((file) => file.size > getMaxSizeForFile(file));
 
       if (oversizedFiles.length > 0) {
-        console.log(
-          'Oversized files:',
-          oversizedFiles.map((f) => `${f.name} (${f.size} bytes)`),
-        );
         sileo.error({
           title: 'Some files exceed the size limit',
           description: oversizedFiles.map((f) => f.name || 'unnamed').join(', '),

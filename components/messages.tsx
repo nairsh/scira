@@ -1,20 +1,13 @@
-import React, { useMemo, useState, useRef, useEffect, useCallback } from 'react';
+import React, { useMemo, useRef, useCallback } from 'react';
 import { Message } from '@/components/message';
 import { DataUIPart, isToolUIPart } from 'ai';
 import { EnhancedErrorDisplay } from '@/components/message';
 import { MessagePartRenderer } from '@/components/message-parts';
 import { NineDotLoader, AgentStatusText } from '@/components/ui/loading';
-// import { SciraLogoHeader } from '@/components/scira-logo-header';
 import { deleteTrailingMessages } from '@/app/actions';
 import { Attachment, ChatMessage, CustomUIDataTypes } from '@/lib/types';
 import { UseChatHelpers } from '@ai-sdk/react';
 import { ComprehensiveUserData } from '@/lib/user-data-server';
-// Define interface for part, messageIndex and partIndex objects
-interface PartInfo {
-  part: any;
-  messageIndex: number;
-  partIndex: number;
-}
 
 interface MessagesProps {
   messages: ChatMessage[];
@@ -65,63 +58,36 @@ const Messages: React.FC<MessagesProps> = ({
   isTransitioning,
   onBeforeSubmit,
 }) => {
-  // Track visibility state for each reasoning section using messageIndex-partIndex as key
-  const [reasoningVisibilityMap, setReasoningVisibilityMap] = useState<Record<string, boolean>>({});
-  const [reasoningFullscreenMap, setReasoningFullscreenMap] = useState<Record<string, boolean>>({});
-  const reasoningScrollRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   // Filter messages to only show the ones we want to display
   const memoizedMessages = useMemo(() => {
-    console.log('=== FILTERING MESSAGES START ===');
-    console.log('Raw messages array:', messages);
-    console.log('Raw messages length:', messages.length);
-
     const filtered = messages.filter((message) => {
-      console.log('Processing message:', {
-        role: message.role,
-        id: message.id,
-        parts: message.parts?.map((p) => ({
-          type: p.type,
-          hasContent: !!(p as any).text || !!(p as any).input || !!(p as any).output,
-        })),
-        partsLength: message.parts?.length,
-      });
-
       // Keep all user messages
       if (message.role === 'user') {
-        console.log('✅ Keeping user message:', message.id);
         return true;
       }
 
       // For assistant messages, keep all of them for now (debugging)
       if (message.role === 'assistant') {
-        console.log('✅ Keeping assistant message:', message.id);
         return true;
       }
 
-      console.log('❌ Filtering out message:', message.role, message.id);
       return false;
     });
 
-    console.log('Filtered messages length:', filtered.length);
-    console.log('Filtered messages:', filtered);
-    console.log('=== FILTERING MESSAGES END ===');
     return filtered;
   }, [messages]);
 
   // Check if there are any active tool invocations in the current messages
   const hasActiveToolInvocations = useMemo(() => {
     const lastMessage = memoizedMessages[memoizedMessages.length - 1];
-    console.log('hasActiveToolInvocations - lastMessage:', lastMessage);
 
     // Only consider tools as "active" if we're currently streaming AND the last message is assistant with tools
     if (status === 'streaming' && lastMessage?.role === 'assistant') {
       const hasTools = lastMessage.parts?.some((part: ChatMessage['parts'][number]) => isToolUIPart(part));
-      console.log('hasActiveToolInvocations - hasTools:', hasTools);
       return hasTools;
     }
-    console.log('hasActiveToolInvocations - not streaming or no assistant message, returning false');
     return false;
   }, [memoizedMessages, status]);
 
@@ -221,10 +187,6 @@ const Messages: React.FC<MessagesProps> = ({
           message={message}
           status={status}
           hasActiveToolInvocations={hasActiveToolInvocations}
-          reasoningVisibilityMap={reasoningVisibilityMap}
-          reasoningFullscreenMap={reasoningFullscreenMap}
-          setReasoningVisibilityMap={setReasoningVisibilityMap}
-          setReasoningFullscreenMap={setReasoningFullscreenMap}
           messages={messages}
           user={user ?? undefined}
           isOwner={isOwner}
@@ -255,10 +217,6 @@ const Messages: React.FC<MessagesProps> = ({
       regenerate,
       stop,
       sendMessage,
-      reasoningVisibilityMap,
-      reasoningFullscreenMap,
-      setReasoningVisibilityMap,
-      setReasoningFullscreenMap,
       onHighlight,
     ],
   );
@@ -273,7 +231,10 @@ const Messages: React.FC<MessagesProps> = ({
     if (status === 'streaming') {
       if (lastMessage?.role === 'assistant') {
         const partsCount = lastMessage.parts?.length || 0;
-        return partsCount <= 1;
+        // Once the assistant has emitted a part, its renderer owns the loading
+        // state (for example, AgentTimeline). Keeping this fallback visible for
+        // the first part briefly showed two independent status rows.
+        return partsCount === 0;
       }
     }
     return false;
@@ -319,51 +280,14 @@ const Messages: React.FC<MessagesProps> = ({
 
   // No useEffect here - let the parent handle scrolling when it receives streaming data
 
-  // Add effect for auto-scrolling reasoning content
-  useEffect(() => {
-    // Find active reasoning parts that are not complete
-    const activeReasoning = messages.flatMap((message, messageIndex) =>
-      (message.parts || [])
-        .map((part: any, partIndex: number) => ({ part, messageIndex, partIndex }))
-        .filter(({ part }: PartInfo) => part.type === 'reasoning')
-        .filter(({ messageIndex, partIndex }: PartInfo) => {
-          const message = messages[messageIndex];
-          // Check if reasoning is complete
-          return !(message.parts || []).some(
-            (p: any, i: number) => i > partIndex && (p.type === 'text' || p.type === 'tool-invocation'),
-          );
-        }),
-    );
-
-    // Auto-scroll when active reasoning
-    if (activeReasoning.length > 0 && reasoningScrollRef.current) {
-      reasoningScrollRef.current.scrollTop = reasoningScrollRef.current.scrollHeight;
-    }
-  }, [messages]);
-
-  console.log('=== RENDER CHECK ===');
-  console.log('memoizedMessages.length:', memoizedMessages.length);
-  console.log(
-    'memoizedMessages roles:',
-    memoizedMessages.map((m) => m.role),
-  );
-
   if (memoizedMessages.length === 0) {
-    console.log('❌ No messages to render, returning null');
     return null;
   }
-
-  console.log('✅ Proceeding to render', memoizedMessages.length, 'messages');
 
   return (
     <div className="space-y-0 mb-38! sm:mb-42! flex flex-col" style={{ overflowAnchor: 'none' }}>
       <div className="grow">
         {memoizedMessages.map((message, index) => {
-          console.log(`=== RENDERING MESSAGE ${index} ===`);
-          console.log('Message role:', message.role);
-          console.log('Message id:', message.id);
-          console.log('Message parts count:', message.parts?.length);
-
           const isNextMessageAssistant =
             index < memoizedMessages.length - 1 && memoizedMessages[index + 1].role === 'assistant';
           const isCurrentMessageUser = message.role === 'user';
@@ -386,7 +310,6 @@ const Messages: React.FC<MessagesProps> = ({
             messageClasses = 'mb-0';
           }
 
-          console.log(`📤 About to render Message component for ${message.role} message ${index}`);
           return (
             <div key={message.id || index} className={messageClasses}>
               <Message
@@ -436,7 +359,6 @@ const Messages: React.FC<MessagesProps> = ({
           className={`flex items-start ${shouldReserveLoaderMinHeight ? 'min-h-[calc(100vh-18rem)]' : ''} m-0! p-0!`}
         >
           <div className="w-full m-0! p-0!">
-            {/* <SciraLogoHeader /> */}
             <div className="flex items-center gap-2.5 mt-5 ml-2">
               <NineDotLoader />
               <AgentStatusText />

@@ -232,6 +232,10 @@ const FirecrawlIcon = ({ className }: { className?: string }) => (
   <span className={cn('text-base sm:text-lg mb-3! pr-1!', className)}>🔥</span>
 );
 
+const TavilyIcon = ({ className }: { className?: string }) => (
+  <span className={cn('text-base sm:text-lg mb-3! pr-1!', className)}>🔍</span>
+);
+
 // Search Provider Options
 const searchProviders = [
   {
@@ -253,6 +257,13 @@ const searchProviders = [
     label: 'Parallel AI',
     description: 'Base and premium web search along with Firecrawl image search support',
     icon: ParallelIcon,
+    default: false,
+  },
+  {
+    value: 'tavily',
+    label: 'Tavily',
+    description: 'Fast and accurate web search optimized for AI applications',
+    icon: TavilyIcon,
     default: false,
   },
 ] as const;
@@ -307,7 +318,7 @@ export function PreferencesSection({
   isCustomInstructionsEnabled?: boolean;
   setIsCustomInstructionsEnabledAction?: (value: boolean | ((val: boolean) => boolean)) => void;
 }) {
-  const [searchProvider, setSearchProvider] = useSyncedPreferences<'exa' | 'parallel' | 'firecrawl'>(
+  const [searchProvider, setSearchProvider] = useSyncedPreferences<'exa' | 'parallel' | 'firecrawl' | 'tavily'>(
     'scira-search-provider',
     'exa',
   );
@@ -393,7 +404,7 @@ export function PreferencesSection({
   const enabled = isCustomInstructionsEnabled ?? true;
   const setEnabled = setIsCustomInstructionsEnabledAction ?? (() => {});
 
-  const handleSearchProviderChange = (newProvider: 'exa' | 'parallel' | 'firecrawl') => {
+  const handleSearchProviderChange = (newProvider: 'exa' | 'parallel' | 'firecrawl' | 'tavily') => {
     setSearchProvider(newProvider);
     sileo.success({
       title: `Search provider changed to ${
@@ -401,7 +412,9 @@ export function PreferencesSection({
           ? 'Exa'
           : newProvider === 'parallel'
             ? 'Parallel AI'
-            : 'Firecrawl'
+            : newProvider === 'tavily'
+              ? 'Tavily'
+              : 'Firecrawl'
       }`,
       description: 'This will be used for all future searches',
       icon: <Search className="h-4 w-4" />,

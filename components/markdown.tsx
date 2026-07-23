@@ -172,7 +172,7 @@ const FILE_TYPE_MAP: Record<string, { typeLabel: string; icon: LucideIcon }> = {
 
 function parseUrlLike(href: string): URL | null {
   try {
-    if (href.startsWith('/')) return new URL(href, 'https://scira.ai');
+    if (href.startsWith('/')) return new URL(href, process.env.NEXT_PUBLIC_APP_URL || 'https://scira.ai');
     return new URL(href);
   } catch {
     return null;

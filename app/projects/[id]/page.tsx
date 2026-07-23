@@ -375,15 +375,15 @@ function ProjectDetail({ projectId }: { projectId: string }) {
                 No chats yet. Ask something above to start the first one.
               </p>
             ) : (
-              <div className="divide-y divide-border/40">
+              <div className="space-y-0.5">
                 {chats.map((chat) => (
                   <Link
                     key={chat.id}
                     href={`/search/${chat.id}`}
-                    className="block px-1 py-3.5 hover:bg-secondary/30 rounded-lg transition-colors"
+                    className="flex flex-col justify-center gap-0.5 min-h-14 px-3 py-2.5 hover:bg-secondary/30 rounded-xl transition-colors"
                   >
-                    <div className="text-sm font-medium truncate">{chat.title}</div>
-                    <p className="text-[11px] text-muted-foreground/70 mt-0.5">
+                    <div className="text-sm font-medium truncate leading-snug">{chat.title}</div>
+                    <p className="text-[11px] text-muted-foreground/70 leading-snug">
                       Last message {formatDate(chat.updatedAt)}
                     </p>
                   </Link>

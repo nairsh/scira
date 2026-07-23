@@ -9,7 +9,7 @@ import { getBetterAllOptions } from '@/lib/better-all';
 export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
   const { id: chatId } = await params;
 
-  const clients = getResumableStreamClients();
+  const clients = await getResumableStreamClients();
 
   if (!clients) {
     return new Response(null, { status: 204 });
@@ -22,7 +22,7 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
   const { session, chat, latestStreamId } = await all(
     {
       async session() {
-        return auth.api.getSession(req);
+        return auth.api.getSession({ headers: req.headers });
       },
       async chat() {
         return getChatById({ id: chatId }).catch(() => null);

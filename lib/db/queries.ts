@@ -255,6 +255,8 @@ export async function getRecentChatsByUserId({ userId, limit = 8 }: { userId: st
     updatedAt: Date;
     isPinned: boolean;
     visibility: 'public' | 'private';
+    projectId: string | null;
+    projectName: string | null;
   }>;
   hasMore: boolean;
 }> {
@@ -269,9 +271,12 @@ export async function getRecentChatsByUserId({ userId, limit = 8 }: { userId: st
         updatedAt: chat.updatedAt,
         isPinned: chat.isPinned,
         visibility: chat.visibility,
+        projectId: chat.projectId,
+        projectName: project.name,
       })
       .from(chat)
       .leftJoin(buildSession, eq(buildSession.chatId, chat.id))
+      .leftJoin(project, eq(chat.projectId, project.id))
       .where(and(eq(chat.userId, userId), isNull(buildSession.chatId)))
       .orderBy(desc(chat.isPinned), desc(chat.updatedAt), desc(chat.id))
       .limit(extendedLimit);

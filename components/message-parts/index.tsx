@@ -2,7 +2,6 @@ import React, { memo, useState, useRef, useEffect, useMemo, useCallback } from '
 import { AppsIcon } from '@/components/icons/apps-icon';
 import isEqual from 'fast-deep-equal';
 import { ReasoningUIPart, DataUIPart, isStaticToolUIPart } from 'ai';
-import { ReasoningPartView } from '@/components/reasoning-part';
 import { MarkdownRenderer } from '@/components/markdown';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { ChatTextHighlighter } from '@/components/chat-text-highlighter';
@@ -2369,10 +2368,6 @@ interface MessagePartRendererProps {
   message: ChatMessage;
   status: string;
   hasActiveToolInvocations: boolean;
-  reasoningVisibilityMap: Record<string, boolean>;
-  reasoningFullscreenMap: Record<string, boolean>;
-  setReasoningVisibilityMap: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
-  setReasoningFullscreenMap: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
   messages: ChatMessage[];
   user?: ComprehensiveUserData;
   isOwner?: boolean;
@@ -2408,10 +2403,6 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
     message,
     status,
     hasActiveToolInvocations,
-    reasoningVisibilityMap,
-    reasoningFullscreenMap,
-    setReasoningVisibilityMap,
-    setReasoningFullscreenMap,
     messages,
     user,
     isOwner,
@@ -2642,9 +2633,6 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
       // Trim trailing connectors so the run ends on a real node.
       while (runEnd > runStart && isTimelineConnector(parts[runEnd])) runEnd -= 1;
       const run = parts.slice(runStart, runEnd + 1);
-      const hasSearchTool = run.some(
-        (p) => p.type === 'tool-web_search' || p.type === 'tool-file_query_search',
-      );
       // A genuinely completed turn ends with a real answer after the run (a
       // non-empty text part, or another tool). If the run is the tail and the
       // chat is no longer streaming, the turn was interrupted/stopped.
@@ -2657,12 +2645,12 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
       // MCP dynamic tools own their own timeline — never steal their reasoning.
       const messageHasDynamicTool = parts.some((p) => p.type === 'dynamic-tool');
       const isStreamingNow = status === 'streaming' || status === 'submitted';
-      // Qualify a run for the unified timeline when it contains a search tool, or
-      // (while streaming) when it's the active tail — so the very first reasoning
-      // renders in the timeline instead of the old "Thinking" card, avoiding a
-      // jarring swap once the first tool call arrives.
-      const qualifiesForTimeline =
-        !messageHasDynamicTool && (hasSearchTool || (isStreamingNow && !hasFollowingContent));
+      // Always use the unified timeline rail for reasoning/search runs (not only
+      // while streaming or when a search tool is present). Pure reasoning used to
+      // fall through to the old boxed ReasoningPartView once the answer started,
+      // which swapped the normal timeline into a collapsible card mid-turn.
+      const hasTimelineNode = run.some(isTimelineNode);
+      const qualifiesForTimeline = !messageHasDynamicTool && hasTimelineNode;
       if (qualifiesForTimeline) {
         // Render the whole run once, at its first index; skip the rest.
         if (partIndex !== runStart) return null;
@@ -3363,7 +3351,9 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
       );
     }
 
-    // Handle reasoning parts
+    // Handle reasoning parts that did not join the unified AgentTimeline above
+    // (e.g. messages that also contain MCP dynamic tools). Always render via the
+    // timeline rail — never the old boxed ReasoningPartView card.
     if (part.type === 'reasoning') {
       const mcpDynamicToolIndices = parts
         .map((messagePart, index) =>
@@ -3405,82 +3395,39 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
         return null;
       }
 
-      // Merge consecutive reasoning parts into a single block
-      let nextIndex = partIndex;
-      const mergedTexts: string[] = [];
-      const reasoningStates: Array<ReasoningUIPart['state']> = [];
-      while (nextIndex < parts.length && parts[nextIndex]?.type === 'reasoning') {
-        const r = parts[nextIndex] as unknown as ReasoningUIPart;
-        if (typeof r.text === 'string' && r.text.length > 0) {
-          mergedTexts.push(r.text);
+      // Collect consecutive reasoning (+ transparent connectors) for the rail.
+      let runEnd = partIndex;
+      while (runEnd < parts.length - 1) {
+        const next = parts[runEnd + 1];
+        if (
+          next?.type === 'reasoning' ||
+          next?.type === 'step-start' ||
+          next?.type === 'source-url' ||
+          next?.type?.startsWith('data-')
+        ) {
+          runEnd += 1;
+        } else {
+          break;
         }
-        if (r.state) {
-          reasoningStates.push(r.state);
-        }
-        nextIndex += 1;
       }
+      while (runEnd > partIndex && parts[runEnd]?.type !== 'reasoning') runEnd -= 1;
 
-      const mergedState: ReasoningUIPart['state'] = reasoningStates.includes('streaming')
-        ? 'streaming'
-        : reasoningStates.includes('done')
-          ? 'done'
-          : undefined;
-
-      // Detect whether this provider streams token-by-token or in whole chunks.
-      // BPE tokens are virtually never longer than ~15 chars; if any part exceeds
-      // 30 chars it must be a chunk-based model (GPT, Gemini) whose chunks don't
-      // carry trailing newlines and therefore need an explicit paragraph separator.
-      // Token-by-token models (Minimax) already embed all whitespace in the token
-      // stream, so plain concatenation preserves their structure.
-      const isChunkBased = mergedTexts.some((t) => t.length > 30);
-      const mergedText = mergedTexts.join(isChunkBased ? '\n\n' : '');
-
-      const mergedPart: ReasoningUIPart = {
-        ...(part as ReasoningUIPart),
-        text: mergedText,
-        state: mergedState,
-      };
-
-      const sectionKey = `${messageIndex}-${partIndex}`;
-      const hasParallelToolInvocation = parts.some((p: ChatMessage['parts'][number]) => isToolPartType(p.type));
-      const hasFollowingOutput = parts.some(
-        (p: ChatMessage['parts'][number], i: number) => i > partIndex && (p.type === 'text' || isToolPartType(p.type)),
+      const run = parts.slice(partIndex, runEnd + 1);
+      const hasFollowingContent = parts.some(
+        (p, i) =>
+          i > runEnd &&
+          ((p.type === 'text' && ((p as any).text ?? '').trim().length > 0) || isToolPartType(p.type)),
       );
-      const parallelTool = hasParallelToolInvocation
-        ? (() => {
-            const firstToolPart = parts.find((p: ChatMessage['parts'][number]) => isToolPartType(p.type)) as any;
-            if (!firstToolPart) return null;
-            if (firstToolPart.type === 'dynamic-tool')
-              return formatDynamicToolName('dynamic-tool', firstToolPart.toolName);
-            return firstToolPart.type.split('-')[1] ?? null;
-          })()
-        : null;
-
-      // "Done reasoning" is controlled by the reasoning part state (if present),
-      // otherwise we fall back to "did we already see output after reasoning".
-      const isCompleteForView = mergedState === 'done' || (mergedState == null && hasFollowingOutput);
-
-      // Default UX:
-      // - while streaming: expanded (so user can see it updating)
-      // - once complete: collapsed (so it "closes" automatically)
-      // If the user manually toggles it, that preference wins.
-      const expandedOverride = reasoningVisibilityMap[sectionKey];
-      const isFullscreen = reasoningFullscreenMap[sectionKey] ?? false;
-
-      const setIsExpanded = (v: boolean) => setReasoningVisibilityMap((prev) => ({ ...prev, [sectionKey]: v }));
-      const setIsFullscreen = (v: boolean) => setReasoningFullscreenMap((prev) => ({ ...prev, [sectionKey]: v }));
+      const isStreamingNow = status === 'streaming' || status === 'submitted';
 
       return (
-        <ReasoningPartView
-          key={sectionKey}
-          part={mergedPart}
-          sectionKey={sectionKey}
-          parallelTool={parallelTool}
-          isComplete={isCompleteForView}
-          expandedOverride={expandedOverride}
-          isFullscreen={isFullscreen}
-          setIsExpanded={setIsExpanded}
-          setIsFullscreen={setIsFullscreen}
+        <AgentTimeline
+          key={`${messageIndex}-${partIndex}-reasoning-timeline`}
+          parts={run}
+          startIndex={partIndex}
+          isStreaming={isStreamingNow}
+          hasFollowingContent={hasFollowingContent}
+          annotations={annotations as DataQueryCompletionPart[]}
         />
       );
     }
@@ -5284,8 +5231,6 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
       isEqual(prevProps.message, nextProps.message) &&
       prevProps.status === nextProps.status &&
       prevProps.hasActiveToolInvocations === nextProps.hasActiveToolInvocations &&
-      isEqual(prevProps.reasoningVisibilityMap, nextProps.reasoningVisibilityMap) &&
-      isEqual(prevProps.reasoningFullscreenMap, nextProps.reasoningFullscreenMap) &&
       prevProps.user?.id === nextProps.user?.id &&
       prevProps.isOwner === nextProps.isOwner &&
       prevProps.selectedVisibilityType === nextProps.selectedVisibilityType &&

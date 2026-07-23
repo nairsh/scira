@@ -107,6 +107,8 @@ type NormalizedMultiSearchArgs = {
 
 // Constants
 const PREVIEW_IMAGE_COUNT = 5;
+const VISIBLE_QUERY_COUNT = 4;
+const TIMELINE_RESULTS_MAX_HEIGHT = 'max-h-[190px]';
 
 // Utility function for favicon
 const getFaviconUrl = (url: string) => {
@@ -545,15 +547,41 @@ ImageGallery.displayName = 'ImageGallery';
 
 // Query "pill" chip used inside the agent timeline (matches reference ⊗ chips)
 const QueryPill: React.FC<{ query: string; loading?: boolean }> = ({ query, loading }) => (
-  <span className="inline-flex items-center gap-1.5 shrink-0 rounded-full border border-border/60 bg-muted/20 px-2.5 py-1 text-xs text-foreground/80">
+  <span
+    title={query}
+    className="inline-flex items-center gap-1.5 shrink-0 max-w-[240px] rounded-full border border-border/60 bg-muted/20 px-2.5 py-1 text-xs text-foreground/80"
+  >
     {loading ? (
-      <Spinner className="w-3 h-3 text-muted-foreground/60" />
+      <Spinner className="w-3 h-3 text-muted-foreground/60 shrink-0" />
     ) : (
-      <Icons.CircleX className="w-3 h-3 text-muted-foreground/50" />
+      <Icons.CircleX className="w-3 h-3 text-muted-foreground/50 shrink-0" />
     )}
-    {query}
+    <span className="truncate">{query}</span>
   </span>
 );
+
+// Wraps a row of query pills, showing only the first few and collapsing the
+// rest behind a "+N" pill so a long list of queries stays on one compact row.
+const QueryPillsRow: React.FC<{ children: React.ReactNode[] }> = ({ children }) => {
+  const [expanded, setExpanded] = React.useState(false);
+  const visibleChildren = expanded ? children : children.slice(0, VISIBLE_QUERY_COUNT);
+  const hiddenCount = children.length - VISIBLE_QUERY_COUNT;
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      {visibleChildren}
+      {!expanded && hiddenCount > 0 && (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="inline-flex items-center shrink-0 rounded-full border border-border/60 bg-muted/20 px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground hover:bg-muted/30 transition-colors"
+        >
+          +{hiddenCount}
+        </button>
+      )}
+    </div>
+  );
+};
 
 // Loading State Component - Minimal Design
 const LoadingState: React.FC<{
@@ -595,12 +623,12 @@ const LoadingState: React.FC<{
   if (layout === 'timeline') {
     return (
       <div className="w-full space-y-2.5">
-        <div className="flex flex-wrap items-center gap-1.5">
+        <QueryPillsRow>
           {queries.map((query, i) => {
             const isCompleted = annotations.some((a) => a.data.query === query && a.data.status === 'completed');
             return <QueryPill key={i} query={query} loading={!isCompleted} />;
           })}
-        </div>
+        </QueryPillsRow>
         <div className="rounded-xl border border-border/60 overflow-hidden divide-y divide-border/20">
           {[...Array(3)].map((_, i) => (
             <div key={i} className="px-3.5 py-2.5 flex items-center gap-2.5">
@@ -754,15 +782,15 @@ const MultiSearch = ({
     return (
       <div className="w-full space-y-2.5">
         {result.searches.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <QueryPillsRow>
             {result.searches.map((search, i) => (
               <QueryPill key={i} query={search.query} />
             ))}
-          </div>
+          </QueryPillsRow>
         )}
         {allResults.length > 0 && (
           <div className="rounded-xl border border-border/60 overflow-hidden">
-            <div className="max-h-80 overflow-y-auto divide-y divide-border/20">
+            <div className={cn(TIMELINE_RESULTS_MAX_HEIGHT, 'overflow-y-auto divide-y divide-border/20')}>
               {allResults.map((r, i) => (
                 <a key={i} href={r.url} target="_blank" rel="noopener noreferrer" className="block">
                   <SourceCard result={r} variant="row" />
