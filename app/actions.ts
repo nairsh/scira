@@ -357,10 +357,15 @@ export async function generateTitleFromUserMessage({ message }: { message: UIMes
 export async function enhancePrompt(raw: string) {
   try {
     const auth = await getLightweightUserAuth();
-
-    if (!AUTH_DISABLED && !auth?.isProUser) {
-      return { success: false, error: 'Pro subscription required' };
-    }
+    const [preferences, userKeys] = auth?.userId
+      ? await Promise.all([
+          getCachedUserPreferencesByUserId(auth.userId),
+          import('@/lib/server-provider-keys').then(({ getUserProviderKeys }) =>
+            getUserProviderKeys(auth.userId),
+          ),
+        ])
+      : [null, {}];
+    const taskModel = (preferences?.preferences?.['scira-task-model'] as string | undefined) || 'scira-name';
 
     const system = `You are an expert prompt engineer. Rewrite and enhance the user's prompt.
 
@@ -387,7 +392,7 @@ Output requirements:
 - No quotes, no commentary, no markdown, and no preface.`;
 
     const { text } = await generateText({
-      model: scira.languageModel('scira-enhance'),
+      model: resolveLanguageModel(taskModel, userKeys),
       temperature: 0.6,
       topP: 0.95,
       maxOutputTokens: 1024,

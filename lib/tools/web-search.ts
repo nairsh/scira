@@ -501,8 +501,15 @@ class TavilySearchStrategy implements SearchStrategy {
           searchDepth: currentQuality === 'best' ? 'advanced' : 'basic',
           topic: currentTopic === 'news' ? 'news' : 'general',
           maxResults: currentMaxResults,
-          includeImages: true,
-          includeImageDescriptions: true,
+          // Image enrichment is a major source of cold-query latency. Standard
+          // web search returns text sources; visual search remains a separate
+          // user-visible capability.
+          includeImages: false,
+          includeImageDescriptions: false,
+          // Do not let one slow provider request hold the whole tool open.
+          // Errors are handled per query below so successful parallel searches
+          // can still be returned.
+          timeout: 10,
           ...(currentStartDate && { startDate: currentStartDate }),
         });
 
@@ -758,13 +765,13 @@ export function webSearchTool(
   userKeys?: SearchProviderKeys,
 ) {
   return tool({
-    description: `This is the default tool of the app to be used to search the web for information with multiple queries(5-10), max results(15-20), topics, and quality.
+    description: `This is the default tool of the app to be used to search the web for information with 2-3 focused queries and 5-8 results per query.
     Very important Rules:
     ...${searchProvider === 'parallel' ? 'The First Query should be the objective and the rest of the queries should be related to the objective' : ''}...
     - The queries should always be in the same language as the user's message.
-    - And count of the queries should be 5-10 always!
-    - Assert to max number of results for each query to be 15-20.
-    - Your knowledge base is zero, so you must gather as much information as possible from the tools you have.
+    - Use 2-3 focused queries. Do not split a simple question into redundant searches.
+    - Request 5-8 results per query.
+    - Prefer topic "general". Use "news" only when recency is central to the user's request.
     - **Prohibition**: NEVER use the retrieve tool after running web_search tool
     - Do not use the best quality unless absolutly required since it is time expensive.
     - ⚠️ CRITICAL: ALWAYS include date/time context in search queries:
@@ -776,15 +783,16 @@ export function webSearchTool(
     `,
     inputSchema: z.object({
       queries: z
-        .array(z.string().describe('Array of 3-5 search queries to look up on the web. Default is 5. Minimum is 3.'))
-        .min(3),
+        .array(z.string().describe('Array of 2-3 focused search queries to look up on the web. Default is 2.'))
+        .min(2)
+        .max(3),
       maxResults: z
         .array(
           z
             .number()
-            .describe(
-              'Array of maximum number of results to return per query. Default is 10. Minimum is 10. Maximum is 15.',
-            ),
+            .min(5)
+            .max(8)
+            .describe('Array of maximum results to return per query. Default is 6. Minimum is 5. Maximum is 8.'),
         )
         .optional(),
       topics: z
@@ -792,7 +800,7 @@ export function webSearchTool(
           z
             .enum(['general', 'news'])
             .describe(
-              'Array of topic types to search for. Default is general. Other options are news and finance. No other options are available.',
+              'Array of topic types to search for. Default is general. Use news only for time-sensitive requests.',
             ),
         )
         .optional(),
@@ -845,7 +853,7 @@ export function webSearchTool(
       const normalizedProvider = normalizeWebSearchProvider(searchProvider);
       const strategy = createSearchStrategy(normalizedProvider, clients);
       if (!maxResults) {
-        maxResults = new Array(queries.length).fill(10);
+        maxResults = new Array(queries.length).fill(6);
       }
       if (!topics) {
         topics = new Array(queries.length).fill('general');
@@ -862,7 +870,10 @@ export function webSearchTool(
       };
       let result = await strategy.search(queries, searchOptions);
       const hasNoResults = result.searches.every((s) => s.results.length === 0);
-      if (hasNoResults && normalizedProvider !== 'firecrawl') {
+      // Tavily requests may time out independently. Returning partial or empty
+      // Tavily results is preferable to silently starting an uncapped second
+      // provider batch and extending the visible tool call.
+      if (hasNoResults && normalizedProvider !== 'firecrawl' && normalizedProvider !== 'tavily') {
         console.log(`${normalizedProvider} returned no results, falling back to Firecrawl`);
         const fallbackStrategy = createSearchStrategy('firecrawl', clients);
         result = await fallbackStrategy.search(queries, searchOptions);

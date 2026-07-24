@@ -5,13 +5,14 @@ import { motion } from 'motion/react';
 import { X } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import type { Attachment, UploadingAttachment } from '@/components/chat-input/types';
+import { getFileMediaType } from '@/components/chat-input/utils';
 
 export const MAX_FILES = 4;
 export const MAX_IMAGE_SIZE = 5 * 1024 * 1024; // 5MB for images
 export const MAX_DOCUMENT_SIZE = 50 * 1024 * 1024; // 50MB for documents
 export const MAX_INPUT_CHARS = 50000;
 
-export const isImageFile = (file: File): boolean => file.type.startsWith('image/');
+export const isImageFile = (file: File): boolean => getFileMediaType(file).startsWith('image/');
 export const getMaxSizeForFile = (file: File): number => (isImageFile(file) ? MAX_IMAGE_SIZE : MAX_DOCUMENT_SIZE);
 
 export const truncateFilename = (filename: string, maxLength: number = 20) => {

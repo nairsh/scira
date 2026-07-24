@@ -1,7 +1,7 @@
 'use client';
 
 import React from 'react';
-import { Search, Check, X, ChevronDown } from 'lucide-react';
+import { Search, Check, X, ChevronDown, Code, Clock, Globe, Database } from 'lucide-react';
 import { FileMd } from '@phosphor-icons/react';
 import { motion, AnimatePresence, LayoutGroup } from 'framer-motion';
 
@@ -17,7 +17,33 @@ type Part = ChatMessage['parts'][number];
 type TimelineNode =
   | { kind: 'reasoning'; id: string; text: string; loading: boolean }
   | { kind: 'web_search'; id: string; part: any; loading: boolean }
-  | { kind: 'file_query_search'; id: string; part: any; loading: boolean };
+  | { kind: 'file_query_search'; id: string; part: any; loading: boolean }
+  | { kind: 'tool'; id: string; toolType: string; part: any; loading: boolean; error: boolean };
+
+// Step-tools the model runs as intermediate agent steps (as opposed to
+// "answer" tools like stock_chart / get_weather_data that render full-width
+// below the timeline). These live inside the rail as their own nodes so a run
+// of reasoning ↔ tool ↔ reasoning stays a single connected timeline.
+export const TIMELINE_STEP_TOOL_TYPES = [
+  'tool-code_interpreter',
+  'tool-retrieve',
+  'tool-code_context',
+  'tool-datetime',
+  'tool-search_memories',
+  'tool-add_memory',
+] as const;
+
+const STEP_TOOL_TYPE_SET: ReadonlySet<string> = new Set(TIMELINE_STEP_TOOL_TYPES);
+
+// Per-tool icon + label shown on the rail row.
+const STEP_TOOL_META: Record<string, { label: string; icon: React.ReactNode }> = {
+  'tool-code_interpreter': { label: 'Code', icon: <Code className="h-4 w-4" /> },
+  'tool-retrieve': { label: 'Reading page', icon: <Globe className="h-4 w-4" /> },
+  'tool-code_context': { label: 'Code context', icon: <Code className="h-4 w-4" /> },
+  'tool-datetime': { label: 'Date & time', icon: <Clock className="h-4 w-4" /> },
+  'tool-search_memories': { label: 'Memory', icon: <Database className="h-4 w-4" /> },
+  'tool-add_memory': { label: 'Saving memory', icon: <Database className="h-4 w-4" /> },
+};
 
 // Merge a run of consecutive reasoning parts into a single reasoning node so the
 // timeline shows one "Reasoning" step rather than many (matches how the rest of
@@ -60,6 +86,15 @@ function buildNodes(parts: Part[], startIndex: number): TimelineNode[] {
         id: `${startIndex + i}-file-query`,
         part,
         loading: part.state !== 'output-available',
+      });
+    } else if (STEP_TOOL_TYPE_SET.has(part.type)) {
+      nodes.push({
+        kind: 'tool',
+        id: `${startIndex + i}-${part.type}`,
+        toolType: part.type,
+        part,
+        loading: part.state !== 'output-available' && part.state !== 'output-error',
+        error: part.state === 'output-error',
       });
     }
     // Anything else (step-start / source-url / data-* annotations) is a
@@ -153,15 +188,19 @@ export function AgentTimeline({
   isStreaming,
   hasFollowingContent,
   annotations,
+  renderStepTool,
 }: {
   parts: Part[];
   startIndex: number;
   isStreaming: boolean;
   hasFollowingContent: boolean;
   annotations: DataQueryCompletionPart[];
+  renderStepTool?: (part: any) => React.ReactNode;
 }) {
   const nodes = React.useMemo(() => buildNodes(parts, startIndex), [parts, startIndex]);
-  const hasSearch = nodes.some((n) => n.kind === 'web_search' || n.kind === 'file_query_search');
+  const hasTools = nodes.some(
+    (n) => n.kind === 'web_search' || n.kind === 'file_query_search' || n.kind === 'tool',
+  );
 
   // The turn is "complete" as soon as the model starts producing its answer
   // (follow-up content after the run), even if the chat is still streaming that
@@ -169,7 +208,7 @@ export function AgentTimeline({
   const completed = hasFollowingContent;
   const running = !completed && isStreaming;
   const headerLabel = running
-    ? hasSearch
+    ? hasTools
       ? 'Running tools…'
       : 'Thinking…'
     : completed
@@ -241,6 +280,24 @@ export function AgentTimeline({
                           <MarkdownRenderer content={node.text} />
                         </div>
                       ) : null}
+                    </RailRow>
+                  );
+                }
+                if (node.kind === 'tool') {
+                  const meta = STEP_TOOL_META[node.toolType] ?? {
+                    label: 'Tool',
+                    icon: <Search className="h-4 w-4" />,
+                  };
+                  return (
+                    <RailRow
+                      key={node.id}
+                      icon={node.error ? <X className="h-3.5 w-3.5 text-red-500" /> : meta.icon}
+                      label={
+                        node.error ? <span className="text-red-600 dark:text-red-400">{meta.label}</span> : meta.label
+                      }
+                      isLast={false}
+                    >
+                      {renderStepTool ? renderStepTool(node.part) : null}
                     </RailRow>
                   );
                 }

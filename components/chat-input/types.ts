@@ -126,3 +126,8 @@ export interface McpServerSelectorProps {
   user: ComprehensiveUserData | null;
   isProUser?: boolean;
 }
+
+export type PricingTier = {
+  usd: { originalPrice: number; finalPrice: number; hasDiscount: boolean };
+  inr: { originalPrice: number; finalPrice: number; hasDiscount: boolean } | null;
+};

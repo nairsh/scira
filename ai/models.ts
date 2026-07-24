@@ -3044,21 +3044,12 @@ export function shouldBypassRateLimits(modelValue: string, user: any): boolean {
 }
 
 // Get acceptable file types for a model
-export function getAcceptedFileTypes(modelValue: string, isProUser: boolean): string {
-  const model = getModelConfig(modelValue);
-  // Document file types for file_query_search tool - available for ALL models
+export function getAcceptedFileTypes(): string {
+  // Images can be selected from any model because the composer switches to a
+  // vision-capable model after selection. Documents are handled by
+  // file_query_search and therefore do not depend on the selected chat model.
   const documentTypes = '.csv,.xlsx,.xls,.docx';
-
-  // Vision models get images + documents, PDF models also get PDFs
-  if (model?.vision) {
-    if (model?.pdf) {
-      return `image/*,.pdf,${documentTypes}`;
-    }
-    return `image/*,${documentTypes}`;
-  }
-
-  // Non-vision models only get document types for file_query_search
-  return documentTypes;
+  return `image/*,.pdf,${documentTypes}`;
 }
 
 // Check if a model supports extreme mode

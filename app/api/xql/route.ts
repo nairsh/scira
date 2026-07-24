@@ -2,6 +2,7 @@ import { getCurrentUser } from '@/app/actions';
 import {
   convertToModelMessages,
   streamText,
+  smoothStream,
   ToolSet,
   tool,
   hasToolCall,
@@ -152,7 +153,7 @@ export async function POST(req: Request) {
       }
     },
     maxRetries: 10,
-    experimental_transform: markdownJoinerTransform(),
+    experimental_transform: [markdownJoinerTransform(), smoothStream({ chunking: 'word', delayInMs: 15 })],
     system: `You are a helpful assistant that searches for X posts, You will be given a search query and you will need to search for the posts and return the results in a structured format.
 
         Today's date is ${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'short', day: '2-digit', weekday: 'short' })}.

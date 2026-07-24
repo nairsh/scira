@@ -285,12 +285,13 @@ function ProjectDetail({ projectId }: { projectId: string }) {
   const handleUpload = async (fileList: FileList | null) => {
     const file = fileList?.[0];
     if (!file) return;
+    const mediaType = inferDocumentMediaType(file.type, file.name) ?? file.type;
     setIsUploading(true);
     try {
       const presignResponse = await fetch('/api/upload', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ filename: file.name, contentType: file.type, size: file.size }),
+        body: JSON.stringify({ filename: file.name, contentType: mediaType, size: file.size }),
       });
       if (!presignResponse.ok) {
         const body = await presignResponse.json().catch(() => null);
@@ -299,7 +300,7 @@ function ProjectDetail({ projectId }: { projectId: string }) {
       const { presignedUrl, url } = await presignResponse.json();
       const putResponse = await fetch(presignedUrl, {
         method: 'PUT',
-        headers: { 'Content-Type': file.type },
+        headers: { 'Content-Type': mediaType },
         body: file,
       });
       if (!putResponse.ok) throw new Error('Upload failed');
@@ -307,7 +308,7 @@ function ProjectDetail({ projectId }: { projectId: string }) {
         projectId: project.id,
         fileName: file.name,
         url,
-        mediaType: inferDocumentMediaType(file.type, file.name) ?? undefined,
+        mediaType: mediaType || undefined,
         size: file.size,
       });
       if (!result.success) throw new Error(result.error);

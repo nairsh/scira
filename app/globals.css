@@ -1637,3 +1637,19 @@ body {
 
 /* Sugar-high syntax highlighting styles */
 
+
+/* -------------------------------- Streaming text reveal -------------------------------- */
+
+/* Softly fade the bottom edge of the currently-streaming assistant message so new
+   lines rise into view instead of snapping in. Pairs with server-side smoothStream. */
+.streaming-text-reveal {
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 2rem), transparent 100%);
+  mask-image: linear-gradient(to bottom, black calc(100% - 2rem), transparent 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .streaming-text-reveal {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
+}
