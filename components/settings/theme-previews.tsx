@@ -1,24 +1,12 @@
 'use client';
 
 import { useTheme } from 'next-themes';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { cn } from '@/lib/utils';
+import { isDarkTheme, THEMES } from '@/lib/theme-config';
 
-interface ThemeOption {
-  label: string;
-  value: string;
-  scopeClassName?: string;
-  description?: string;
-}
-
-function ThemeMiniPreview({
-  scopeClassName,
-  variant,
-}: {
-  scopeClassName?: string;
-  variant: 'full' | 'compact';
-}) {
+function ThemeMiniPreview({ scopeClassName, variant }: { scopeClassName?: string; variant: 'full' | 'compact' }) {
   return (
     <div
       className={cn(
@@ -71,31 +59,20 @@ function ThemePreviews({ className, variant = 'full' }: { className?: string; va
     setIsMounted(true);
   }, []);
 
-  const options = useMemo<ThemeOption[]>(
-    () => [
-      {
-        label: 'System',
-        value: 'system',
-        scopeClassName: resolvedTheme === 'dark' ? 'dark' : 'light',
-        description: `Follows OS (${resolvedTheme ?? '…'})`,
-      },
-      { label: 'Light', value: 'light', scopeClassName: 'light', description: 'Clean & bright' },
-      { label: 'Dark', value: 'dark', scopeClassName: 'dark', description: 'Dim & focused' },
-      { label: 'Colorful', value: 'colourful', scopeClassName: 'colourful', description: 'Warm & playful' },
-      { label: 'T3 Chat', value: 't3chat', scopeClassName: 't3chat', description: 'High-contrast chat vibe' },
-      { label: 'Claude Dark', value: 'claudedark', scopeClassName: 'claudedark', description: 'Ink & paper, dark' },
-      { label: 'Claude Light', value: 'claudelight', scopeClassName: 'claudelight', description: 'Ink & paper, light' },
-      { label: 'Neutral Light', value: 'neutrallight', scopeClassName: 'neutrallight', description: 'Minimal & warm' },
-      { label: 'Neutral Dark', value: 'neutraldark', scopeClassName: 'neutraldark', description: 'Muted & focused' },
-    ],
-    [resolvedTheme],
-  );
+  const options = THEMES.map((option) => ({
+    ...option,
+    scopeClassName: option.value === 'system' ? (isDarkTheme(resolvedTheme) ? 'dark' : 'light') : option.value,
+    description: option.value === 'system' ? `Follows OS (${resolvedTheme ?? '…'})` : option.description,
+  }));
 
   if (!isMounted) {
     return (
       <div className={cn('grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4', className)}>
         {Array.from({ length: 8 }).map((_, idx) => (
-          <div key={idx} className={cn('rounded-lg border bg-muted/40', variant === 'compact' ? 'h-[86px]' : 'h-[118px]')} />
+          <div
+            key={idx}
+            className={cn('rounded-lg border bg-muted/40', variant === 'compact' ? 'h-[86px]' : 'h-[118px]')}
+          />
         ))}
       </div>
     );
@@ -125,7 +102,9 @@ function ThemePreviews({ className, variant = 'full' }: { className?: string; va
               <div className="min-w-0">
                 <p className="text-xs font-medium leading-none sm:text-sm">{option.label}</p>
                 {variant === 'full' && option.description && (
-                  <p className="mt-1 hidden text-[11px] text-muted-foreground line-clamp-1 sm:block">{option.description}</p>
+                  <p className="mt-1 hidden text-[11px] text-muted-foreground line-clamp-1 sm:block">
+                    {option.description}
+                  </p>
                 )}
               </div>
               <div
@@ -147,4 +126,3 @@ function ThemePreviews({ className, variant = 'full' }: { className?: string; va
 }
 
 export { ThemePreviews };
-

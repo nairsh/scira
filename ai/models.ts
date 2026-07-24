@@ -117,13 +117,17 @@ export interface Model {
   provider?: ModelProvider; // Optional - will be derived if not specified
 }
 
-export type ReasoningEffortPreference = 'auto' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+/** Explicit reasoning levels only — no "auto/default" (provider defaults differ by model). */
+export type ReasoningEffortPreference = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
 export interface ReasoningEffortOption {
   value: ReasoningEffortPreference;
   label: string;
   helper: string;
 }
+
+/** Legacy localStorage / API payloads may still send "auto". */
+export type ReasoningEffortInput = ReasoningEffortPreference | 'auto' | string | null | undefined;
 
 export const models: Model[] = [
   {
@@ -2748,8 +2752,13 @@ export function hasReasoningSupport(modelValue: string): boolean {
     normalized.startsWith('gemini-3.1-pro') ||
     normalized.startsWith('gemini-3.1-flash-lite') ||
     normalized.startsWith('gemini-3.5-flash') ||
+    normalized.startsWith('gemini-3.6-flash') ||
+    normalized.startsWith('grok-4.5') ||
     normalized.startsWith('grok-4.3') ||
     normalized.startsWith('grok-4.20-multi-agent') ||
+    normalized.startsWith('grok-4.1-fast-reasoning') ||
+    normalized.startsWith('grok-4-fast-reasoning') ||
+    normalized.startsWith('grok-4.20-reasoning') ||
     matchesClaudePrefix(normalized, 'claude-sonnet-4.5') ||
     matchesClaudePrefix(normalized, 'claude-sonnet-4.6') ||
     matchesClaudePrefix(normalized, 'claude-sonnet-5') ||
@@ -2781,166 +2790,158 @@ function createReasoningOption(
   return { value, label, helper };
 }
 
+const OFF = (helper = 'Disable reasoning') => createReasoningOption('off', 'Off', helper);
+const MINIMAL = (helper = 'Lightest reasoning') => createReasoningOption('minimal', 'Minimal', helper);
+const LOW = (helper = 'Faster replies') => createReasoningOption('low', 'Low', helper);
+const MEDIUM = (helper = 'Balanced') => createReasoningOption('medium', 'Medium', helper);
+const HIGH = (helper = 'More analysis') => createReasoningOption('high', 'High', helper);
+const XHIGH = (helper = 'Deepest supported reasoning') => createReasoningOption('xhigh', 'XHigh', helper);
+const MAX = (helper = 'Maximum capability') => createReasoningOption('max', 'Max', helper);
+
+/**
+ * Effort levels supported by each model family per vendor docs (2026).
+ * No "auto/default" — callers always send an explicit level.
+ *
+ * Sources: OpenAI reasoning + model pages, xAI reasoning docs,
+ * Anthropic effort docs, Gemini thinking docs.
+ */
 export function getReasoningEffortOptions(modelValue: string): ReasoningEffortOption[] {
+  if (!hasReasoningSupport(modelValue)) return [];
+
   const normalized = normalizeReasoningModelId(modelValue);
-  const base: ReasoningEffortOption[] = [createReasoningOption('auto', 'Auto', 'Use the model default')];
 
-  if (!hasReasoningSupport(modelValue)) return base;
-
-  // OpenAI latest GPT-5 frontier family
-  if (/^gpt-5\.(2|4|5)(?:$|[-.])/.test(normalized)) {
-    if (/^gpt-5\.(4|5)-pro(?:$|[-.])/.test(normalized)) {
-      return [
-        ...base,
-        createReasoningOption('medium', 'Medium', 'Balanced default'),
-        createReasoningOption('high', 'High', 'More analysis'),
-        createReasoningOption('xhigh', 'XHigh', 'Deepest supported reasoning'),
-      ];
+  // OpenAI GPT-5.6: none, low, medium, high, xhigh, max (default medium)
+  if (/^gpt-5\.6(?:$|[-.])/.test(normalized)) {
+    if (normalized.includes('codex')) {
+      return [LOW(), MEDIUM(), HIGH(), XHIGH(), MAX()];
     }
-
-    return [
-      ...base,
-      createReasoningOption('off', 'Off', 'Disable reasoning'),
-      createReasoningOption('low', 'Low', 'Faster replies'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'More analysis'),
-      createReasoningOption('xhigh', 'XHigh', 'Deepest supported reasoning'),
-    ];
+    return [OFF(), LOW(), MEDIUM(), HIGH(), XHIGH(), MAX()];
   }
 
-  // OpenAI GPT-5.1 supports none/low/medium/high.
+  // OpenAI GPT-5.2 / 5.3 / 5.4 / 5.5: none, low, medium, high, xhigh
+  // (5.5 defaults medium; 5.2/5.4 default none). No minimal.
+  // Codex variants require at least low (no none).
+  if (/^gpt-5\.(2|3|4|5)(?:$|[-.])/.test(normalized)) {
+    if (/^gpt-5\.(4|5)-pro(?:$|[-.])/.test(normalized)) {
+      return [MEDIUM('Balanced'), HIGH(), XHIGH()];
+    }
+    if (normalized.includes('codex')) {
+      return [LOW(), MEDIUM(), HIGH(), XHIGH()];
+    }
+    return [OFF(), LOW(), MEDIUM(), HIGH(), XHIGH()];
+  }
+
+  // OpenAI GPT-5.1: none, low, medium, high (default none). Codex adds xhigh.
   if (/^gpt-5\.1(?:$|[-.])/.test(normalized)) {
     if (normalized.includes('codex')) {
-      return [
-        ...base,
-        createReasoningOption('low', 'Low', 'Faster replies'),
-        createReasoningOption('medium', 'Medium', 'Balanced'),
-        createReasoningOption('high', 'High', 'More analysis'),
-        createReasoningOption('xhigh', 'XHigh', 'Deepest supported reasoning'),
-      ];
+      return [LOW(), MEDIUM(), HIGH(), XHIGH()];
     }
-
-    return [
-      ...base,
-      createReasoningOption('off', 'Off', 'Disable reasoning'),
-      createReasoningOption('low', 'Low', 'Faster replies'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'More analysis'),
-    ];
+    return [OFF(), LOW(), MEDIUM(), HIGH()];
   }
 
-  // Older GPT-5 family supports minimal/low/medium/high.
-  if (/^gpt-5(?:$|[-.])/.test(normalized) || normalized === 'gpt5' || normalized === 'gpt5-mini' || normalized === 'gpt5-nano') {
+  // OpenAI original GPT-5: minimal, low, medium, high. Codex: low–xhigh.
+  if (
+    /^gpt-5(?:$|[-.])/.test(normalized) ||
+    normalized === 'gpt5' ||
+    normalized === 'gpt5-mini' ||
+    normalized === 'gpt5-nano' ||
+    normalized.startsWith('gpt5-')
+  ) {
     if (normalized.includes('codex')) {
-      return [
-        ...base,
-        createReasoningOption('low', 'Low', 'Faster replies'),
-        createReasoningOption('medium', 'Medium', 'Balanced'),
-        createReasoningOption('high', 'High', 'More analysis'),
-        createReasoningOption('xhigh', 'XHigh', 'Deepest supported reasoning'),
-      ];
+      return [LOW(), MEDIUM(), HIGH(), XHIGH()];
     }
-
-    return [
-      ...base,
-      createReasoningOption('minimal', 'Minimal', 'Light reasoning'),
-      createReasoningOption('low', 'Low', 'Faster replies'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'More analysis'),
-    ];
+    return [MINIMAL(), LOW(), MEDIUM(), HIGH()];
   }
 
-  // xAI latest families
+  // OpenAI o-series: low, medium, high
+  if (normalized === 'o3' || normalized === 'o4-mini' || normalized.startsWith('o3-') || normalized.startsWith('o4-')) {
+    return [LOW(), MEDIUM(), HIGH()];
+  }
+
+  // xAI multi-agent: low / medium / high / xhigh (agent count)
   if (normalized.startsWith('grok-4.20-multi-agent')) {
     return [
-      ...base,
-      createReasoningOption('low', 'Low', 'Use fewer agents'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'Use more agents'),
-      createReasoningOption('xhigh', 'XHigh', 'Maximum supported agent effort'),
+      LOW('Use fewer agents'),
+      MEDIUM(),
+      HIGH('Use more agents'),
+      XHIGH('Maximum supported agent effort'),
     ];
   }
 
+  // xAI grok-4.5 and other adjustable reasoning: low / medium / high only.
+  // Reasoning cannot be disabled on grok-4.5.
   if (
+    normalized.startsWith('grok-4.5') ||
     normalized.startsWith('grok-4.3') ||
     normalized.startsWith('grok-4.1-fast-reasoning') ||
     normalized.startsWith('grok-4-fast-reasoning') ||
-    normalized.startsWith('grok-4.20-reasoning')
+    normalized.startsWith('grok-4.20-reasoning') ||
+    normalized.includes('grok4.1-fast-thinking') ||
+    normalized.includes('grok-4-fast-think') ||
+    normalized.includes('grok-4.20-experimental-beta-0304-thinking')
   ) {
-    return [
-      ...base,
-      createReasoningOption('off', 'Off', 'Disable reasoning'),
-      createReasoningOption('low', 'Low', 'Faster replies'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'More analysis'),
-    ];
+    return [LOW(), MEDIUM(), HIGH()];
   }
 
-  // Gemini current families
+  // Gemini Pro: low, medium, high (no minimal)
   if (
     normalized === 'google-pro-think' ||
     normalized.startsWith('gemini-3.1-pro') ||
+    normalized.startsWith('gemini-3-pro') ||
     normalized.startsWith('gemini-2.5-pro')
   ) {
-    return [
-      ...base,
-      createReasoningOption('low', 'Low', 'Lower cost and latency'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'More analysis'),
-    ];
+    return [LOW('Lower cost and latency'), MEDIUM(), HIGH()];
   }
 
+  // Gemini 3.x Flash (incl. 3.5 / 3.6): minimal, low, medium, high
   if (
     normalized === 'google-think' ||
     normalized === 'gemini-3-flash-think' ||
     normalized === 'gemini-3.1-flash-lite-think' ||
-    normalized.startsWith('gemini-2.5-flash') ||
     normalized.startsWith('gemini-3-flash') ||
     normalized.startsWith('gemini-3.1-flash-lite') ||
-    normalized.startsWith('gemini-3.5-flash')
+    normalized.startsWith('gemini-3.5-flash') ||
+    normalized.startsWith('gemini-3.6-flash')
   ) {
     return [
-      ...base,
-      createReasoningOption('off', 'Off', 'Disable or minimize thinking'),
-      createReasoningOption('minimal', 'Minimal', 'Very light thinking'),
-      createReasoningOption('low', 'Low', 'Lower cost and latency'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'More analysis'),
+      MINIMAL(),
+      LOW('Lower cost and latency'),
+      MEDIUM(),
+      HIGH(),
     ];
   }
 
-  // Anthropic adaptive thinking families
+  // Gemini 2.5 Flash: low, medium, high (+ off via budget 0 for non-pro)
+  if (normalized.startsWith('gemini-2.5-flash')) {
+    return [
+      OFF('Disable thinking'),
+      LOW('Lower cost and latency'),
+      MEDIUM(),
+      HIGH(),
+    ];
+  }
+
+  // Anthropic Claude 4.5: low / medium / high (+ thinking off)
   if (
     normalized.includes('anthropic-think') ||
     normalized.includes('anthropic-opus-think') ||
     matchesClaudePrefix(normalized, 'claude-sonnet-4.5') ||
     matchesClaudePrefix(normalized, 'claude-opus-4.5')
   ) {
-    return [
-      ...base,
-      createReasoningOption('off', 'Off', 'Disable thinking'),
-      createReasoningOption('low', 'Low', 'Lower cost and latency'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'More analysis'),
-    ];
+    return [OFF('Disable thinking'), LOW('Lower cost and latency'), MEDIUM(), HIGH()];
   }
 
+  // Anthropic Claude 4.6: low / medium / high / max
   if (
-    normalized.includes('anthropic-sonnet-4.6-think') ||
-    normalized.includes('anthropic-opus-4.6-think') ||
+    normalized.includes('anthropic-sonnet-4.6') ||
+    normalized.includes('anthropic-opus-4.6') ||
     matchesClaudePrefix(normalized, 'claude-sonnet-4.6') ||
     matchesClaudePrefix(normalized, 'claude-opus-4.6')
   ) {
-    return [
-      ...base,
-      createReasoningOption('off', 'Off', 'Disable thinking'),
-      createReasoningOption('low', 'Low', 'Lower cost and latency'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'More analysis'),
-      createReasoningOption('max', 'Max', 'Deepest supported reasoning'),
-    ];
+    return [OFF('Disable thinking'), LOW('Lower cost and latency'), MEDIUM(), HIGH(), MAX()];
   }
 
+  // Anthropic Sonnet 5 / Opus 4.7+ / Fable / Mythos: low–max incl. xhigh
   if (
     normalized.includes('anthropic-sonnet-5') ||
     normalized.includes('anthropic-opus-4.7') ||
@@ -2954,36 +2955,116 @@ export function getReasoningEffortOptions(modelValue: string): ReasoningEffortOp
     matchesClaudePrefix(normalized, 'claude-mythos-5')
   ) {
     return [
-      ...base,
-      createReasoningOption('off', 'Off', 'Disable thinking'),
-      createReasoningOption('low', 'Low', 'Lower cost and latency'),
-      createReasoningOption('medium', 'Medium', 'Balanced'),
-      createReasoningOption('high', 'High', 'More analysis'),
-      createReasoningOption('xhigh', 'XHigh', 'Deeper adaptive thinking'),
-      createReasoningOption('max', 'Max', 'Deepest supported reasoning'),
+      OFF('Disable thinking'),
+      LOW('Lower cost and latency'),
+      MEDIUM(),
+      HIGH(),
+      XHIGH('Deeper adaptive thinking'),
+      MAX(),
     ];
   }
 
+  // Mistral thinking models: on/off style
   if (
     normalized.includes('mistral-small-think') ||
     normalized.includes('mistral-medium') ||
     normalized.startsWith('mistral-small-latest') ||
     normalized.startsWith('mistral-medium-3-5')
   ) {
-    return [
-      ...base,
-      createReasoningOption('off', 'Off', 'Disable reasoning'),
-      createReasoningOption('high', 'High', 'Show full reasoning'),
-    ];
+    return [OFF(), HIGH('Show full reasoning')];
   }
 
-  return [
-    ...base,
-    createReasoningOption('off', 'Off', 'Disable reasoning'),
-    createReasoningOption('low', 'Low', 'Faster replies'),
-    createReasoningOption('medium', 'Medium', 'Balanced'),
-    createReasoningOption('high', 'High', 'More analysis'),
-  ];
+  // Conservative fallback for other reasoning-capable models
+  return [LOW(), MEDIUM(), HIGH()];
+}
+
+/** Provider default when no user preference is stored / valid for this model. */
+export function getDefaultReasoningEffort(modelValue: string): ReasoningEffortPreference {
+  const options = getReasoningEffortOptions(modelValue);
+  if (options.length === 0) return 'medium';
+
+  const values = new Set(options.map((o) => o.value));
+  const pick = (preferred: ReasoningEffortPreference[]) => {
+    for (const value of preferred) {
+      if (values.has(value)) return value;
+    }
+    return options[0]!.value;
+  };
+
+  const normalized = normalizeReasoningModelId(modelValue);
+  const isThinkingVariant =
+    modelValue.includes('thinking') ||
+    normalized.includes('thinking') ||
+    normalized.includes('-think');
+
+  // OpenAI model-page defaults (product "thinking" variants default higher)
+  if (/^gpt-5\.6(?:$|[-.])/.test(normalized)) return pick(isThinkingVariant ? ['high', 'medium'] : ['medium']);
+  if (/^gpt-5\.5(?:$|[-.])/.test(normalized)) return pick(isThinkingVariant ? ['high', 'medium'] : ['medium']);
+  if (/^gpt-5\.(2|3|4)(?:$|[-.])/.test(normalized)) {
+    if (normalized.includes('xhigh')) return pick(['xhigh', 'high', 'medium']);
+    return pick(isThinkingVariant ? ['medium', 'high'] : ['off', 'medium']);
+  }
+  if (/^gpt-5\.1(?:$|[-.])/.test(normalized)) {
+    return pick(isThinkingVariant ? ['medium', 'high'] : ['off', 'medium']);
+  }
+  if (/^gpt-5(?:$|[-.])/.test(normalized) || normalized.startsWith('gpt5')) return pick(['medium']);
+  if (normalized === 'o3' || normalized === 'o4-mini' || normalized.startsWith('o3-') || normalized.startsWith('o4-')) {
+    return pick(['medium']);
+  }
+
+  // xAI defaults to high
+  if (normalized.startsWith('grok-') || normalized.includes('grok')) return pick(['high']);
+
+  // Anthropic defaults to high
+  if (
+    normalized.includes('claude') ||
+    normalized.includes('anthropic') ||
+    matchesClaudePrefix(normalized, 'claude-')
+  ) {
+    return pick(['high']);
+  }
+
+  // Gemini
+  if (normalized.startsWith('gemini-3.1-pro') || normalized.startsWith('gemini-2.5-pro') || normalized === 'google-pro-think') {
+    return pick(['high']);
+  }
+  if (normalized.includes('flash-lite')) return pick(['minimal', 'low', 'medium']);
+  if (normalized.includes('flash') || normalized === 'google-think') return pick(['medium']);
+
+  return pick(['medium', 'high', 'low']);
+}
+
+/** Clamp a stored preference (incl. legacy "auto") to a valid level for the model. */
+export function resolveReasoningEffort(
+  modelValue: string,
+  preference: ReasoningEffortInput,
+): ReasoningEffortPreference {
+  const options = getReasoningEffortOptions(modelValue);
+  if (options.length === 0) {
+    return preference === 'off' ||
+      preference === 'minimal' ||
+      preference === 'low' ||
+      preference === 'medium' ||
+      preference === 'high' ||
+      preference === 'xhigh' ||
+      preference === 'max'
+      ? preference
+      : 'medium';
+  }
+
+  if (
+    preference === 'off' ||
+    preference === 'minimal' ||
+    preference === 'low' ||
+    preference === 'medium' ||
+    preference === 'high' ||
+    preference === 'xhigh' ||
+    preference === 'max'
+  ) {
+    if (options.some((option) => option.value === preference)) return preference;
+  }
+
+  return getDefaultReasoningEffort(modelValue);
 }
 
 export function isExperimentalModel(modelValue: string): boolean {

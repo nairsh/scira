@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { TooltipProvider } from '@radix-ui/react-tooltip';
 import { UserProvider } from '@/contexts/user-context';
 import { DataStreamProvider } from '@/components/data-stream-provider';
+import { THEME_VALUES } from '@/lib/theme-config';
 
 // Create a client
 const queryClient = new QueryClient({
@@ -35,7 +36,7 @@ export function Providers({ children }: { children: ReactNode }) {
             defaultTheme="system"
             enableSystem
             disableTransitionOnChange
-            themes={["light", "dark", "colourful", "t3chat", "claudedark", "claudelight", "neutrallight", "neutraldark"]}
+            themes={THEME_VALUES}
           >
             {children}
           </ThemeProvider>

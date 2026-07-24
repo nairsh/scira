@@ -12,6 +12,7 @@ import {
   index,
   uniqueIndex,
   jsonb,
+  vector,
 } from 'drizzle-orm/pg-core';
 import { generateId } from 'ai';
 import { InferSelectModel } from 'drizzle-orm';
@@ -129,6 +130,63 @@ export const projectFile = pgTable(
     createdAt: timestamp('created_at').notNull().defaultNow(),
   },
   (table) => [index('projectFile_projectId_idx').on(table.projectId)],
+);
+
+export const documentIndexFile = pgTable(
+  'document_index_file',
+  {
+    id: text('id')
+      .primaryKey()
+      .$defaultFn(() => generateId()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    url: text('url').notNull(),
+    fileName: text('file_name').notNull(),
+    contentType: text('content_type').notNull(),
+    contentHash: text('content_hash').notNull(),
+    embeddingModel: text('embedding_model').notNull(),
+    chunkingVersion: text('chunking_version').notNull(),
+    indexKey: text('index_key').notNull(),
+    status: text('status').notNull().default('indexing'),
+    chunkCount: integer('chunk_count').notNull().default(0),
+    error: text('error'),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+    updatedAt: timestamp('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('documentIndexFile_userUrlConfig_unique').on(
+      table.userId,
+      table.url,
+      table.embeddingModel,
+      table.chunkingVersion,
+    ),
+    index('documentIndexFile_userStatus_idx').on(table.userId, table.status),
+    index('documentIndexFile_userIndexKey_idx').on(table.userId, table.indexKey),
+  ],
+);
+
+export const documentIndexChunk = pgTable(
+  'document_index_chunk',
+  {
+    id: text('id')
+      .primaryKey()
+      .$defaultFn(() => generateId()),
+    userId: text('user_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    fileId: text('file_id')
+      .notNull()
+      .references(() => documentIndexFile.id, { onDelete: 'cascade' }),
+    chunkIndex: integer('chunk_index').notNull(),
+    content: text('content').notNull(),
+    embedding: vector('embedding', { dimensions: 768 }).notNull(),
+    createdAt: timestamp('created_at').notNull().defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('documentIndexChunk_fileChunk_unique').on(table.fileId, table.chunkIndex),
+    index('documentIndexChunk_userFile_idx').on(table.userId, table.fileId),
+  ],
 );
 
 export const chat = pgTable(
@@ -388,13 +446,7 @@ export const userPreferences = pgTable('user_preferences', {
     .$type<{
       'scira-search-provider'?: 'exa' | 'parallel' | 'firecrawl';
       'scira-extreme-search-model'?:
-        | 'scira-ext-1'
-        | 'scira-ext-2'
-        | 'scira-ext-4'
-        | 'scira-ext-5'
-        | 'scira-ext-6'
-        | 'scira-ext-7'
-        | 'scira-ext-8';
+        'scira-ext-1' | 'scira-ext-2' | 'scira-ext-4' | 'scira-ext-5' | 'scira-ext-6' | 'scira-ext-7' | 'scira-ext-8';
       'scira-group-order'?: string[];
       'scira-model-order-global'?: string[];
       'scira-blur-personal-info'?: boolean;

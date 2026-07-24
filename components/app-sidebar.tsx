@@ -74,6 +74,7 @@ import { ComprehensiveUserData } from '@/lib/user-data-server';
 import { SciraLogo } from '@/components/logos/scira-logo';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { useTheme } from 'next-themes';
+import { getThemeConfig, THEMES } from '@/lib/theme-config';
 import { Button } from './ui/button';
 import { useSyncedPreferences } from '@/hooks/use-synced-preferences';
 import { cn } from '@/lib/utils';
@@ -147,17 +148,7 @@ function UserDropdownContent({
     );
   };
 
-  const themes = [
-    { value: 'system', label: 'Sys', colors: ['#F9F9F9', '#6B5B4F', '#E8DFD5'] },
-    { value: 'light', label: 'Light', colors: ['#FAFAFA', '#6B5B4F', '#EBE0C8'] },
-    { value: 'dark', label: 'Dark', colors: ['#1A1A1A', '#E8D5A3', '#3A3020'] },
-    { value: 'colourful', label: 'Color', colors: ['#3D3428', '#C4A96A', '#5A4D3A'] },
-    { value: 't3chat', label: 'T3', colors: ['#2A1F35', '#9B2B5A', '#4A2D5A'] },
-    { value: 'claudedark', label: 'CD', colors: ['#352F28', '#C07A3E', '#2A2520'] },
-    { value: 'claudelight', label: 'CL', colors: ['#F5F0E8', '#B86030', '#E8DDD0'] },
-    { value: 'neutrallight', label: 'NL', colors: ['#FFFFFF', '#BF6E35', '#F1F1F1'] },
-    { value: 'neutraldark', label: 'ND', colors: ['#252525', '#9C5B2C', '#434343'] },
-  ];
+  const currentThemeConfig = getThemeConfig(currentTheme);
 
   return (
     <>
@@ -197,25 +188,9 @@ function UserDropdownContent({
             className="w-full flex items-center gap-2 px-2 py-1.5 rounded-sm text-sm outline-none hover:bg-accent hover:text-accent-foreground cursor-default"
           >
             <svg width={16} height={16} viewBox="0 0 20 20" className="shrink-0 rounded-[3px] overflow-hidden">
-              <rect
-                width="20"
-                height="20"
-                fill={themes.find((t) => t.value === currentTheme)?.colors[0] || '#1A1A1A'}
-              />
-              <circle
-                cx="7"
-                cy="10"
-                r="4"
-                fill={themes.find((t) => t.value === currentTheme)?.colors[1] || '#E8D5A3'}
-              />
-              <rect
-                x="12"
-                y="6"
-                width="6"
-                height="8"
-                rx="1.5"
-                fill={themes.find((t) => t.value === currentTheme)?.colors[2] || '#3A3020'}
-              />
+              <rect width="20" height="20" fill={currentThemeConfig.colors[0]} />
+              <circle cx="7" cy="10" r="4" fill={currentThemeConfig.colors[1]} />
+              <rect x="12" y="6" width="6" height="8" rx="1.5" fill={currentThemeConfig.colors[2]} />
             </svg>
             <span className="text-sm">Theme</span>
             <ChevronDown
@@ -239,7 +214,7 @@ function UserDropdownContent({
                   themeOpen ? 'border-border/60' : 'border-transparent',
                 )}
               >
-                {themes.map((t) => (
+                {THEMES.map((t) => (
                   <button
                     key={t.value}
                     onClick={() => setTheme(t.value)}
@@ -260,7 +235,7 @@ function UserDropdownContent({
                       <circle cx="7" cy="10" r="4" fill={t.colors[1]} />
                       <rect x="12" y="6" width="6" height="8" rx="1.5" fill={t.colors[2]} />
                     </svg>
-                    <span className="text-xs font-medium">{t.label}</span>
+                    <span className="text-xs font-medium">{t.shortLabel}</span>
                     {currentTheme === t.value && (
                       <div className="w-1.5 h-1.5 rounded-full bg-primary shrink-0 ml-auto" />
                     )}
@@ -302,8 +277,7 @@ function UserDropdownContent({
                 'flex flex-col gap-0.5 pt-1 pb-0.5 ml-[17px] pl-3 border-l transition-colors duration-200',
                 infoOpen ? 'border-border/60' : 'border-transparent',
               )}
-            >
-            </div>
+            ></div>
           </div>
         </div>
       </div>
@@ -379,6 +353,14 @@ const groupChatsByDate = (chats: any[]) => {
 };
 
 export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarProps) => {
+  // These tools rely on services that are deployed independently of the web app.
+  // Keep them out of navigation until that service has been verified in the
+  // current environment, rather than leading people to a flow that cannot finish.
+  const isLookoutEnabled = process.env.NEXT_PUBLIC_LOOKOUT_ENABLED === 'true';
+  const isXqlEnabled = process.env.NEXT_PUBLIC_XQL_ENABLED === 'true';
+  const isVoiceEnabled = process.env.NEXT_PUBLIC_VOICE_ENABLED === 'true';
+  const hasEnabledTools =
+    isLookoutEnabled || isXqlEnabled || isVoiceEnabled || process.env.NEXT_PUBLIC_MCP_ENABLED === 'true';
   const [blurPersonalInfo] = useSyncedPreferences<boolean>('scira-blur-personal-info', false);
   const [isRecentCollapsed, setIsRecentCollapsed] = React.useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
@@ -734,14 +716,14 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
           )}
 
           {/* Tools Section Label */}
-          {user && (
+          {user && hasEnabledTools && (
             <div className="px-2 py-1.5 group-data-[collapsible=icon]:hidden">
               <span className="font-pixel text-[11px] text-muted-foreground/60 uppercase tracking-[0.12em]">Tools</span>
             </div>
           )}
 
           {/* Lookout */}
-          {user && (
+          {user && isLookoutEnabled && (
             <SidebarMenuItem>
               <SidebarMenuButton
                 asChild
@@ -791,7 +773,7 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
           )}
 
           {/* XQL */}
-          {user && (
+          {user && isXqlEnabled && (
             <SidebarMenuItem>
               <SidebarMenuButton
                 asChild
@@ -814,7 +796,7 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
           )}
 
           {/* Voice */}
-          {user && (
+          {user && isVoiceEnabled && (
             <SidebarMenuItem>
               <SidebarMenuButton
                 asChild

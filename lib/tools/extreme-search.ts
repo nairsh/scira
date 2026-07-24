@@ -21,14 +21,6 @@ import { xai } from '@ai-sdk/xai';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { r2Client, R2_BUCKET_NAME, R2_PUBLIC_URL } from '@/lib/r2';
 import { nanoid } from 'nanoid';
-import { VectorStoreIndex, BaseRetriever } from '@vectorstores/core';
-import { PDFReader } from '@vectorstores/readers/pdf';
-import { CSVReader } from '@vectorstores/readers/csv';
-import { DocxReader } from '@vectorstores/readers/docx';
-import { ExcelReader } from '@vectorstores/excel';
-import { vercelEmbedding } from '@vectorstores/vercel';
-import { cohere } from '@ai-sdk/cohere';
-import { rerank } from 'ai';
 import { OpenAIResponsesProviderOptions } from '@ai-sdk/openai';
 import { AnthropicProviderOptions } from '@ai-sdk/anthropic';
 import { SNAPSHOT_NAME } from '../constants';
@@ -36,6 +28,14 @@ import { gateway, GatewayProviderOptions } from '@ai-sdk/gateway';
 import { GoogleGenerativeAIProviderOptions, GoogleLanguageModelOptions } from '@ai-sdk/google';
 import { TokenClient } from 'tokenc';
 import { scrapeWebpageWithNotte } from '@/lib/notte';
+import {
+  DocumentAttachment,
+  DocumentSearchResult,
+  IndexedDocumentAttachment,
+  isSupportedDocumentMimeType,
+  resolveIndexedDocumentAttachments,
+  searchDocumentIndex,
+} from '@/lib/document-index';
 
 const ttc = new TokenClient({ apiKey: process.env.TTC_API_KEY! });
 
@@ -71,29 +71,6 @@ const pythonLibsAvailable = [
   'selenium',
 ];
 
-// File query search helpers
-const FILE_READERS = {
-  'application/pdf': () => new PDFReader(),
-  'text/csv': () => new CSVReader(),
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': () => new DocxReader(),
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': () =>
-    new ExcelReader({ sheetSpecifier: 0, concatRows: true, fieldSeparator: ',', keyValueSeparator: ':' }),
-  'application/vnd.ms-excel': () =>
-    new ExcelReader({ sheetSpecifier: 0, concatRows: true, fieldSeparator: ',', keyValueSeparator: ':' }),
-} as const;
-
-type SupportedMimeType = keyof typeof FILE_READERS;
-
-function isSupportedMimeType(mimeType: string): mimeType is SupportedMimeType {
-  return mimeType in FILE_READERS;
-}
-
-interface FileQueryResult {
-  fileName: string;
-  content: string;
-  score: number;
-}
-
 interface ChartArtifact {
   png?: string;
   url?: string;
@@ -101,101 +78,18 @@ interface ChartArtifact {
   [key: string]: unknown;
 }
 
-async function createFileRetriever(file: { url: string; contentType: string; name?: string }): Promise<BaseRetriever> {
-  const mimeType = file.contentType;
-  if (!isSupportedMimeType(mimeType)) {
-    throw new Error(`Unsupported file type: ${mimeType}`);
-  }
-
-  const response = await fetch(file.url);
-  if (!response.ok) throw new Error(`Failed to fetch file: ${response.statusText}`);
-
-  const content = new Uint8Array(await response.arrayBuffer());
-  const reader = FILE_READERS[mimeType]();
-  const documents = await reader.loadDataAsContent(content);
-
-  const index = await VectorStoreIndex.fromDocuments(documents, {
-    embedFunc: vercelEmbedding(cohere.embedding('embed-v4.0')),
-  });
-
-  return index.asRetriever({ similarityTopK: 10 });
-}
-
-async function buildFileRetrievers(files: { url: string; contentType: string; name?: string }[]) {
-  const retrieversByUrl = new Map<string, BaseRetriever>();
-
-  await all(
-    Object.fromEntries(
-      files.map((file, index) => [
-        `file:${index}`,
-        async () => {
-          try {
-            const retriever = await createFileRetriever(file);
-            retrieversByUrl.set(file.url, retriever);
-          } catch (error) {
-            console.error(`Error indexing file ${file.name}:`, error);
-          }
-        },
-      ]),
-    ),
-    getBetterAllOptions(),
-  );
-
-  return retrieversByUrl;
-}
-
 async function searchFilesForQuery(
   query: string,
-  files: { url: string; contentType: string; name?: string }[],
-  retrieversByUrl: Map<string, BaseRetriever>,
+  userId: string,
+  files: IndexedDocumentAttachment[],
   maxResults: number = 5,
-  shouldRerank: boolean = false,
-): Promise<FileQueryResult[]> {
-  const allResults: FileQueryResult[] = [];
-
-  await all(
-    Object.fromEntries(
-      files.map((file, index) => [
-        `file:${index}`,
-        async () => {
-          const retriever = retrieversByUrl.get(file.url);
-          if (!retriever) return;
-
-          try {
-            const nodes = await retriever.retrieve({ query });
-            for (const nodeWithScore of nodes) {
-              const node = nodeWithScore.node as any;
-              allResults.push({
-                fileName: file.name || new URL(file.url).pathname.split('/').pop() || 'unknown',
-                content: node.text || node.getContent?.() || '',
-                score: nodeWithScore.score || 0,
-              });
-            }
-          } catch (error) {
-            console.error(`Error searching file ${file.name}:`, error);
-          }
-        },
-      ]),
-    ),
-    getBetterAllOptions(),
-  );
-
-  if (shouldRerank && allResults.length > 0) {
-    const { ranking } = await rerank({
-      model: cohere.reranking('rerank-v4.0-pro'),
-      query,
-      documents: allResults.map((r) => r.content),
-      topN: maxResults,
-    });
-
-    return ranking.map((r) => ({
-      ...allResults[r.originalIndex],
-      score: r.score,
-    }));
-  }
-
-  allResults.sort((a, b) => b.score - a.score);
-  return allResults.slice(0, maxResults);
+) {
+  return searchDocumentIndex({
+    userId,
+    fileIds: files.map((file) => file.fileId),
+    query,
+    limit: maxResults,
+  });
 }
 
 const daytona = new Daytona({
@@ -515,14 +409,7 @@ class ExaSearchStrategy implements SearchProviderStrategy {
 
       // Valid Exa categories (matching the Exa API type)
       type ExaCategory =
-        | 'news'
-        | 'company'
-        | 'research paper'
-        | 'financial report'
-        | 'pdf'
-        | 'tweet'
-        | 'personal site'
-        | 'people';
+        'news' | 'company' | 'research paper' | 'financial report' | 'pdf' | 'tweet' | 'personal site' | 'people';
       const validExaCategories: ExaCategory[] = [
         'news',
         'company',
@@ -564,11 +451,7 @@ class ExaSearchStrategy implements SearchProviderStrategy {
   }
 }
 
-interface FileContext {
-  url: string;
-  contentType: string;
-  name?: string;
-}
+type FileContext = DocumentAttachment;
 
 async function extremeSearch(
   prompt: string,
@@ -583,6 +466,7 @@ async function extremeSearch(
     | 'scira-ext-7'
     | 'scira-ext-8' = 'scira-ext-1',
   _mcpDynamicTools: Record<string, any> = {},
+  userId?: string,
 ): Promise<Research> {
   const allSources: SearchResult[] = [];
 
@@ -595,10 +479,12 @@ async function extremeSearch(
 
   console.log('[ExtremeSearch] Using Exa as search and content extraction provider');
 
-  // Filter supported files early for planner and later file indexing
-  const supportedFiles = files.filter((f) => isSupportedMimeType(f.contentType));
-  const fileNames = supportedFiles.map((f) => f.name || 'unnamed file').join(', ');
-  const hasFilesForPlanning = supportedFiles.length > 0;
+  const supportedFiles = files.filter((f) => isSupportedDocumentMimeType(f.contentType));
+  const { indexed: indexedFiles, missing: filesNotIndexed } = userId
+    ? await resolveIndexedDocumentAttachments(userId, supportedFiles)
+    : { indexed: [], missing: supportedFiles };
+  const fileNames = indexedFiles.map((f) => f.name || 'unnamed file').join(', ');
+  const hasFilesForPlanning = indexedFiles.length > 0;
 
   if (dataStream) {
     dataStream.write({
@@ -692,15 +578,11 @@ ${hasFilesForPlanning ? '- Include file search steps when the uploaded files are
 
   let toolResults: any[] = [];
 
-  // Index files for file query search if available
-  let fileRetrievers = new Map<string, BaseRetriever>();
-
-  if (supportedFiles.length > 0) {
-    console.log(`[ExtremeSearch] Indexing ${supportedFiles.length} files for file query search`);
-    fileRetrievers = await buildFileRetrievers(supportedFiles);
+  if (filesNotIndexed.length > 0) {
+    console.warn(`[ExtremeSearch] ${filesNotIndexed.length} attached document(s) do not have a ready persisted index`);
   }
 
-  const hasFiles = supportedFiles.length > 0 && fileRetrievers.size > 0;
+  const hasFiles = indexedFiles.length > 0 && Boolean(userId);
   const baseActiveTools = hasFiles
     ? ['codeRunner', 'webSearch', 'browsePage', 'xSearch', 'thinking', 'fileQuery', 'done']
     : ['codeRunner', 'webSearch', 'browsePage', 'xSearch', 'thinking', 'done'];
@@ -885,7 +767,7 @@ ${
   hasFiles
     ? `
 ### FILE QUERY SEARCH
-You have access to uploaded files: ${supportedFiles.map((f) => f.name || 'file').join(', ')}
+You have access to uploaded files: ${indexedFiles.map((f) => f.name || 'file').join(', ')}
 - Use the fileQuery tool to search and retrieve information from these uploaded documents
 - This is useful for finding specific information mentioned in the files
 - Combine file search results with web search for comprehensive research
@@ -1003,7 +885,7 @@ ${JSON.stringify(plan)}
       ...(hasFiles
         ? {
             fileQuery: {
-              description: `Search through uploaded files (${supportedFiles.map((f) => f.name || 'file').join(', ')}) to find relevant information using semantic search.`,
+              description: `Search through uploaded files (${indexedFiles.map((f) => f.name || 'file').join(', ')}) to find relevant information using semantic search.`,
               inputSchema: z.object({
                 queries: z
                   .array(z.string())
@@ -1018,7 +900,7 @@ ${JSON.stringify(plan)}
                 const normalizedQueries = queries as string[];
                 const searchTasks = normalizedQueries.reduce(
                   (
-                    tasks: Record<string, () => Promise<{ query: string; results: FileQueryResult[] }>>,
+                    tasks: Record<string, () => Promise<{ query: string; results: DocumentSearchResult[] }>>,
                     query: string,
                     index: number,
                   ) => {
@@ -1040,7 +922,7 @@ ${JSON.stringify(plan)}
                       }
 
                       try {
-                        const results = await searchFilesForQuery(query, supportedFiles, fileRetrievers, 5, false);
+                        const results = await searchFilesForQuery(query, userId!, indexedFiles, 5);
 
                         if (dataStream) {
                           dataStream.write({
@@ -1089,7 +971,7 @@ ${JSON.stringify(plan)}
                 // Push file query results into the outer allSources for research.sources
                 searchResults.forEach(({ results }) => {
                   results.forEach((fileResult) => {
-                    const matchingFile = supportedFiles.find((f) => (f.name || 'file') === fileResult.fileName);
+                    const matchingFile = indexedFiles.find((f) => f.fileId === fileResult.fileId);
                     if (!matchingFile) return;
                     allSources.push({
                       title: fileResult.fileName,
@@ -1104,7 +986,8 @@ ${JSON.stringify(plan)}
                 return {
                   success: true,
                   searches: searchResults,
-                  filesSearched: supportedFiles.map((f) => f.name || 'file'),
+                  filesSearched: indexedFiles.map((f) => f.name || 'file'),
+                  filesNotIndexed: filesNotIndexed.map((f) => f.name || 'file'),
                 };
               },
             },
@@ -1926,7 +1809,7 @@ ${JSON.stringify(plan)}
 
 export function extremeSearchTool(
   dataStream: UIMessageStreamWriter<ChatMessage> | undefined,
-  files: Array<{ url: string; contentType: string; name?: string }> = [],
+  files: Array<{ url: string; contentType: string; name?: string; fileId?: string }> = [],
   modelId:
     | 'scira-ext-1'
     | 'scira-ext-2'
@@ -1936,6 +1819,7 @@ export function extremeSearchTool(
     | 'scira-ext-7'
     | 'scira-ext-8' = 'scira-ext-1',
   mcpDynamicTools: Record<string, any> = {},
+  userId?: string,
 ) {
   return tool({
     description: `Use this tool to conduct an extreme search on a given topic using Exa for content extraction.${files.length > 0 ? ` Has access to ${files.length} uploaded file(s) for document search.` : ''}`,
@@ -1949,7 +1833,7 @@ export function extremeSearchTool(
     execute: async ({ prompt }) => {
       console.log({ prompt, filesCount: files.length, modelId });
 
-      const research = await extremeSearch(prompt, dataStream, files, modelId, mcpDynamicTools);
+      const research = await extremeSearch(prompt, dataStream, files, modelId, mcpDynamicTools, userId);
 
       return {
         research: {

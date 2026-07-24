@@ -17,6 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Skeleton } from '@/components/ui/skeleton';
 import { cn, detectFileType, inferDocumentMediaType, type SearchGroupId } from '@/lib/utils';
+import { finalizeDocumentUpload } from '@/lib/finalize-document-upload';
 import type { ReasoningEffortPreference } from '@/ai/models';
 import type { CouncilModelChoice } from '@/lib/types';
 import type { LucideIcon } from 'lucide-react';
@@ -28,6 +29,7 @@ interface ComposerAttachment {
   mediaType?: string;
   url: string;
   size: number;
+  fileId?: string;
 }
 import { setPendingChatMessage } from '@/lib/pending-chat-message';
 import {
@@ -48,7 +50,10 @@ function formatDate(value: string | Date): string {
   return new Date(value).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }
 
-function getProjectFilePresentation(mediaType: string | null | undefined, fileName: string): {
+function getProjectFilePresentation(
+  mediaType: string | null | undefined,
+  fileName: string,
+): {
   icon: LucideIcon;
   badgeClassName: string;
   label: string;
@@ -87,7 +92,7 @@ function ProjectComposer({ projectId }: { projectId: string }) {
   const [selectedModel, setSelectedModel] = useLocalStorage('scira-selected-model', 'scira-default');
   const [reasoningEffort, setReasoningEffort] = useLocalStorage<ReasoningEffortPreference>(
     'scira-reasoning-effort',
-    'auto',
+    'medium',
   );
   const [selectedGroup, setSelectedGroup] = useLocalStorage<SearchGroupId>('scira-selected-group', 'chat');
   const [isMultiAgentModeEnabled, setIsMultiAgentModeEnabled] = useLocalStorage('scira-multi-agent-enabled', false);
@@ -297,13 +302,21 @@ function ProjectDetail({ projectId }: { projectId: string }) {
         const body = await presignResponse.json().catch(() => null);
         throw new Error(body?.error || 'Failed to prepare upload');
       }
-      const { presignedUrl, url } = await presignResponse.json();
+      const { presignedUrl, url, key, authenticated } = await presignResponse.json();
       const putResponse = await fetch(presignedUrl, {
         method: 'PUT',
         headers: { 'Content-Type': mediaType },
         body: file,
       });
       if (!putResponse.ok) throw new Error('Upload failed');
+      await finalizeDocumentUpload({
+        authenticated,
+        key,
+        url,
+        filename: file.name,
+        contentType: mediaType,
+        size: file.size,
+      });
       const result = await addProjectFileAction({
         projectId: project.id,
         fileName: file.name,
@@ -430,7 +443,10 @@ function ProjectDetail({ projectId }: { projectId: string }) {
               ) : (
                 <div className="mt-2.5 space-y-1.5">
                   {files.map((file) => (
-                    <div key={file.id} className="group flex items-center gap-2.5 rounded-lg border border-border/50 px-2.5 py-2">
+                    <div
+                      key={file.id}
+                      className="group flex items-center gap-2.5 rounded-lg border border-border/50 px-2.5 py-2"
+                    >
                       {(() => {
                         const presentation = getProjectFilePresentation(file.mediaType, file.fileName);
                         const Icon = presentation.icon;

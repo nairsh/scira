@@ -502,4 +502,5 @@ export interface Attachment {
   url: string;
   contentType?: string;
   mediaType?: string;
+  fileId?: string;
 }

@@ -75,7 +75,12 @@ import { useSyncedPreferences } from '@/hooks/use-synced-preferences';
 import { SEARCH_LIMITS } from '@/lib/constants';
 import { ChatSDKError } from '@/lib/errors';
 import { cn, SearchGroupId } from '@/lib/utils';
-import { getReasoningEffortOptions, requiresProSubscription, type ReasoningEffortPreference } from '@/ai/models';
+import {
+  getReasoningEffortOptions,
+  requiresProSubscription,
+  resolveReasoningEffort,
+  type ReasoningEffortPreference,
+} from '@/ai/models';
 import { ConnectorProvider } from '@/lib/connectors';
 
 // State management imports
@@ -197,7 +202,7 @@ const ChatInterface = memo(
     const [selectedModel, setSelectedModel] = useLocalStorage('scira-selected-model', 'scira-default');
     const [reasoningEffort, setReasoningEffort] = useLocalStorage<ReasoningEffortPreference>(
       'scira-reasoning-effort',
-      'auto',
+      'medium',
     );
     const initialGroupDefault = (
       groupParam ? (groupParam as unknown as SearchGroupId) : ('chat' as SearchGroupId)
@@ -587,8 +592,8 @@ const ChatInterface = memo(
       [effectiveReasoningModel],
     );
     const effectiveReasoningEffort = useMemo(() => {
-      return effectiveReasoningOptions.some((option) => option.value === reasoningEffort) ? reasoningEffort : 'auto';
-    }, [effectiveReasoningOptions, reasoningEffort]);
+      return resolveReasoningEffort(effectiveReasoningModel, reasoningEffort);
+    }, [effectiveReasoningModel, reasoningEffort]);
 
     // Check the appropriate limit based on selected group
     const isExtremeMode = effectiveSelectedGroup === 'extreme';

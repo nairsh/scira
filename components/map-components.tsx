@@ -5,6 +5,7 @@ import React, { useEffect, useRef, useState, memo } from 'react';
 import L from 'leaflet';
 import { WarningCircleIcon } from '@phosphor-icons/react';
 import { useTheme } from 'next-themes';
+import { isDarkTheme } from '@/lib/theme-config';
 
 interface Location {
   lat: number;
@@ -37,10 +38,10 @@ const MapComponent = memo(
     const markersRef = useRef<L.Marker[]>([]);
     const [mapError, setMapError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
-    const { theme, resolvedTheme } = useTheme();
+    const { resolvedTheme } = useTheme();
 
     // Determine if we should use dark theme
-    const isDark = resolvedTheme === 'dark';
+    const isDark = isDarkTheme(resolvedTheme);
 
     useEffect(() => {
       if (!mapRef.current || mapInstance.current) return;

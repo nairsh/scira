@@ -16,6 +16,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/h
 import { Table, TableHeader, TableBody, TableRow, TableHead, TableCell } from '@/components/ui/table';
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
+import { isLightTheme } from '@/lib/theme-config';
 import {
   type LucideIcon,
   Check,
@@ -517,9 +518,7 @@ const CodeBlockInner: React.FC<CodeBlockInnerProps> = ({
   // Light-background themes need light syntax colors; all others use dark
   const syntaxTheme = useMemo(() => {
     if (!mounted) return sciraDarkTheme;
-    const isLightTheme =
-      resolvedTheme === 'light' || resolvedTheme === 'claudelight' || resolvedTheme === 'neutrallight';
-    return isLightTheme ? sciraLightTheme : sciraDarkTheme;
+    return isLightTheme(resolvedTheme) ? sciraLightTheme : sciraDarkTheme;
   }, [mounted, resolvedTheme]);
 
   const handleCopy = useCallback(async () => {

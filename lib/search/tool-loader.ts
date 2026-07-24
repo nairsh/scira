@@ -3,13 +3,7 @@ import 'server-only';
 import type { SearchProvider } from '@/lib/utils';
 
 type ExtremeSearchModelId =
-  | 'scira-ext-1'
-  | 'scira-ext-2'
-  | 'scira-ext-4'
-  | 'scira-ext-5'
-  | 'scira-ext-6'
-  | 'scira-ext-7'
-  | 'scira-ext-8';
+  'scira-ext-1' | 'scira-ext-2' | 'scira-ext-4' | 'scira-ext-5' | 'scira-ext-6' | 'scira-ext-7' | 'scira-ext-8';
 
 interface LoadConfiguredToolsParams {
   activeToolNames: string[];
@@ -17,7 +11,7 @@ interface LoadConfiguredToolsParams {
   searchProvider: SearchProvider | undefined;
   searchProviderKeys?: import('@/lib/tools/web-search').SearchProviderKeys;
   timezone: string | undefined;
-  contextFiles: Array<{ url: string; contentType: string; name?: string }>;
+  contextFiles: Array<{ url: string; contentType: string; name?: string; fileId?: string }>;
   extremeSearchModel: ExtremeSearchModelId | undefined;
   includeMcpTools: boolean;
   mcpDynamicTools: Record<string, any>;
@@ -166,6 +160,7 @@ export async function loadConfiguredTools({
             contextFiles,
             extremeSearchModel || 'scira-ext-1',
             includeMcpTools ? mcpDynamicTools : {},
+            lightweightUser?.userId,
           );
           return;
         }
@@ -182,7 +177,7 @@ export async function loadConfiguredTools({
         case 'file_query_search': {
           if (contextFiles.length === 0) return;
           const { createFileQuerySearchTool } = await import('@/lib/tools/file-query-search');
-          tools.file_query_search = createFileQuerySearchTool(contextFiles, dataStream);
+          tools.file_query_search = createFileQuerySearchTool(contextFiles, dataStream, lightweightUser?.userId);
           return;
         }
         case 'search_memories':

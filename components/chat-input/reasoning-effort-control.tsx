@@ -7,7 +7,11 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerTrigger } from '@/components/ui/drawer';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { hasReasoningSupport, getReasoningEffortOptions } from '@/ai/models';
+import {
+  hasReasoningSupport,
+  getReasoningEffortOptions,
+  resolveReasoningEffort,
+} from '@/ai/models';
 import { useIsMobile } from '@/hooks/use-mobile';
 import { useWebHaptics } from 'web-haptics/react';
 import type { ReasoningEffortControlProps } from '@/components/chat-input/types';
@@ -21,9 +25,18 @@ export const ReasoningEffortControl: React.FC<ReasoningEffortControlProps> = Rea
     const targetModel = selectedModel === 'scira-auto' ? autoRoutedModel?.model ?? selectedModel : selectedModel;
     const reasoningSupported = selectedModel === 'scira-auto' || hasReasoningSupport(targetModel);
     const reasoningOptions = useMemo(() => getReasoningEffortOptions(targetModel), [targetModel]);
-    const selectedOption = reasoningOptions.find((option) => option.value === reasoningEffort) ?? reasoningOptions[0]!;
-    const triggerLabel = `Effort ${selectedOption.label}`;
-    const selectedIndex = reasoningOptions.findIndex((option) => option.value === selectedOption.value);
+    const resolvedEffort = useMemo(
+      () => resolveReasoningEffort(targetModel, reasoningEffort),
+      [targetModel, reasoningEffort],
+    );
+    const selectedOption =
+      reasoningOptions.find((option) => option.value === resolvedEffort) ??
+      reasoningOptions[0] ??
+      ({ value: resolvedEffort, label: 'Medium', helper: 'Balanced' } as const);
+    const selectedIndex = Math.max(
+      0,
+      reasoningOptions.findIndex((option) => option.value === selectedOption.value),
+    );
 
     const handleOpenChange = useCallback(
       (nextOpen: boolean) => {
@@ -147,7 +160,7 @@ export const ReasoningEffortControl: React.FC<ReasoningEffortControlProps> = Rea
                 <span
                   className={cn(
                     'block size-1.5 rounded-full bg-muted-foreground/40 transition-colors',
-                    option.value === reasoningEffort && 'opacity-0',
+                    option.value === selectedOption.value && 'opacity-0',
                   )}
                 />
               </button>

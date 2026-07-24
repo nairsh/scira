@@ -10,6 +10,7 @@ import { models } from '@/ai/models';
 import { MAX_FILES, getMaxSizeForFile } from '@/components/chat-input/attachment-preview';
 import { DOCUMENT_MIME_TYPES, getFileMediaType } from '@/components/chat-input/utils';
 import type { Attachment } from '@/components/chat-input/types';
+import { finalizeDocumentUpload } from '@/lib/finalize-document-upload';
 import type React from 'react';
 
 export interface UseFileUploadParams {
@@ -19,12 +20,7 @@ export interface UseFileUploadParams {
   setSelectedModel: (value: string) => void;
 }
 
-export function useFileUpload({
-  attachments,
-  setAttachments,
-  selectedModel,
-  setSelectedModel,
-}: UseFileUploadParams) {
+export function useFileUpload({ attachments, setAttachments, selectedModel, setSelectedModel }: UseFileUploadParams) {
   const [isDragging, setIsDragging] = useState(false);
   const [uploadQueue, setUploadQueue] = useState<Array<string>>([]);
 
@@ -51,7 +47,7 @@ export function useFileUpload({
         throw new Error(`Failed to get upload URL: ${presignResponse.status} ${errorText}`);
       }
 
-      const { presignedUrl, url } = await presignResponse.json();
+      const { presignedUrl, url, key, authenticated } = await presignResponse.json();
 
       // Step 2: Upload directly to R2 using presigned URL
       const uploadResponse = await fetch(presignedUrl, {
@@ -67,11 +63,21 @@ export function useFileUpload({
         throw new Error(`Failed to upload file: ${uploadResponse.status}`);
       }
 
+      const fileId = await finalizeDocumentUpload({
+        authenticated,
+        key,
+        url,
+        filename: file.name,
+        contentType: mediaType,
+        size: file.size,
+      });
+
       return {
         name: file.name,
         contentType: mediaType,
         url,
         size: file.size,
+        fileId,
       };
     } catch (error) {
       console.error('Error uploading file:', error);

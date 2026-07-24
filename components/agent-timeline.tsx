@@ -215,13 +215,20 @@ export function AgentTimeline({
       ? 'Scira task complete'
       : 'Task stopped';
 
+  // A step-tool inside the rail can carry a visual deliverable (e.g. a chart
+  // from code_interpreter) that the final answer references. Auto-collapsing
+  // would hide it, so keep the rail open in that case — reasoning rows still
+  // self-collapse, so the rail stays tidy while the deliverable stays visible.
+  const hasDeliverable = nodes.some((n) => n.kind === 'tool' && n.part?.output?.chart);
+
   const [collapsed, setCollapsed] = React.useState(false);
   const userToggledRef = React.useRef(false);
   // Auto-collapse the timeline once the answer starts generating, unless the
-  // user has manually toggled it open/closed (their choice wins).
+  // user has manually toggled it open/closed (their choice wins) or the rail
+  // holds a deliverable worth keeping in view.
   React.useEffect(() => {
-    if (completed && !userToggledRef.current) setCollapsed(true);
-  }, [completed]);
+    if (completed && !userToggledRef.current && !hasDeliverable) setCollapsed(true);
+  }, [completed, hasDeliverable]);
 
   // Reasoning nodes: expanded while streaming, collapsed once done, unless the
   // user has toggled them (their choice wins).

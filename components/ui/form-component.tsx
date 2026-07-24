@@ -14,11 +14,7 @@ import {
   supportsExtremeMode,
   supportsCanvasMode,
 } from '@/ai/models';
-import {
-  Zap,
-  AlertCircle,
-  Lock,
-} from 'lucide-react';
+import { Zap, AlertCircle, Lock } from 'lucide-react';
 import { MagicEditIcon } from '@/components/ui/magic-edit-icon';
 import { cn, SearchGroup, SearchGroupId, getSearchGroups, SearchProvider } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -209,13 +205,7 @@ const FormComponent: React.FC<FormComponentProps> = ({
   }, [fetchDiscountConfigForm]);
 
   // Prompt enhance + typewriter hook
-  const {
-    isEnhancing,
-    isTypewriting,
-    isEnhancementActive,
-    gripIconRef,
-    handleEnhance,
-  } = usePromptEnhance({
+  const { isEnhancing, isTypewriting, isEnhancementActive, gripIconRef, handleEnhance } = usePromptEnhance({
     input,
     setInput,
     inputRef,
@@ -366,10 +356,7 @@ const FormComponent: React.FC<FormComponentProps> = ({
     };
   }, []);
 
-  const pricing = useMemo(
-    () => calculatePricing(discountConfig, location.isIndia),
-    [discountConfig, location.isIndia],
-  );
+  const pricing = useMemo(() => calculatePricing(discountConfig, location.isIndia), [discountConfig, location.isIndia]);
 
   // Global typing detection to auto-focus form
   useEffect(() => {
@@ -601,7 +588,17 @@ const FormComponent: React.FC<FormComponentProps> = ({
         inputRef.current?.focus();
       }
     },
-    [setSelectedGroup, inputRef, isEnhancing, isTypewriting, selectedModel, setSelectedModel, user, isProUser, setIsMultiAgentModeEnabled],
+    [
+      setSelectedGroup,
+      inputRef,
+      isEnhancing,
+      isTypewriting,
+      selectedModel,
+      setSelectedModel,
+      user,
+      isProUser,
+      setIsMultiAgentModeEnabled,
+    ],
   );
 
   // Handle trigger popup group selection: switch mode + strip the trigger text from input
@@ -650,7 +647,17 @@ const FormComponent: React.FC<FormComponentProps> = ({
 
     setTriggerPopup(null);
     setTriggerFilter('');
-  }, [setIsMultiAgentModeEnabled, isProUser, triggerPopup, inputRef, setInput, setShowUpgradeDialog, setSelectedGroup, isMultiAgentModeEnabled, selectedGroup]);
+  }, [
+    setIsMultiAgentModeEnabled,
+    isProUser,
+    triggerPopup,
+    inputRef,
+    setInput,
+    setShowUpgradeDialog,
+    setSelectedGroup,
+    isMultiAgentModeEnabled,
+    selectedGroup,
+  ]);
 
   const handleConnectorToggle = useCallback(
     (provider: ConnectorProvider) => {
@@ -846,6 +853,7 @@ const FormComponent: React.FC<FormComponentProps> = ({
             url: attachment.url,
             name: attachment.name,
             mediaType: attachment.contentType || attachment.mediaType || '',
+            ...(attachment.fileId ? { fileId: attachment.fileId } : {}),
           })),
           {
             type: 'text',

@@ -20,6 +20,7 @@ export interface Attachment {
   mediaType?: string;
   url: string;
   size: number;
+  fileId?: string;
 }
 
 export interface UploadingAttachment {
@@ -97,9 +98,7 @@ export interface FormComponentProps {
   isMultiAgentModeEnabled?: boolean;
   setIsMultiAgentModeEnabled?: (value: boolean | ((prev: boolean) => boolean)) => void;
   councilModels?: CouncilModelChoice[];
-  setCouncilModels?: (
-    models: CouncilModelChoice[] | ((prev: CouncilModelChoice[]) => CouncilModelChoice[]),
-  ) => void;
+  setCouncilModels?: (models: CouncilModelChoice[] | ((prev: CouncilModelChoice[]) => CouncilModelChoice[])) => void;
   autoRoutedModel?: { model: string; route: string } | null;
   onBeforeSubmit?: () => void;
 }

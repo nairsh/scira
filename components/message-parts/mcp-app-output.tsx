@@ -12,13 +12,10 @@ import { useTheme } from 'next-themes';
 import { Loader2, X } from 'lucide-react';
 import { ArrowRightIcon } from '@phosphor-icons/react';
 import { cn } from '@/lib/utils';
+import { isDarkTheme } from '@/lib/theme-config';
 import type { ChatMessage } from '@/lib/types';
 import type { McpAppRenderData } from '@/components/message-parts/types';
-import {
-  getSandboxUrl,
-  logMcpAppDebug,
-  normalizeMcpAppToolResult,
-} from '@/components/message-parts/utils';
+import { getSandboxUrl, logMcpAppDebug, normalizeMcpAppToolResult } from '@/components/message-parts/utils';
 
 // Module-level cache: serverId:resourceUri -> { html, resourceMeta }
 // Survives accordion close/reopen and tab switches without re-fetching
@@ -86,7 +83,7 @@ export function McpAppOutputBlock({
     const inlineWidth = iframeRef.current?.clientWidth;
 
     return {
-      theme: resolvedTheme === 'dark' ? 'dark' : 'light',
+      theme: isDarkTheme(resolvedTheme) ? 'dark' : 'light',
       displayMode: isFullscreen ? 'fullscreen' : 'inline',
       availableDisplayModes: ['inline', 'fullscreen'],
       platform: 'web',
@@ -630,4 +627,3 @@ export function McpAppOutputBlock({
     </div>
   );
 }
-

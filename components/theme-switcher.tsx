@@ -6,85 +6,17 @@ import { useTheme } from 'next-themes';
 import { useEffect, useState, useRef } from 'react';
 
 import { cn } from '@/lib/utils';
+import { getThemeConfig, THEMES, type ThemeColors } from '@/lib/theme-config';
 
-interface ThemeConfig {
-  value: string;
-  label: string;
-  icon: React.ReactNode;
-  colors: [string, string, string]; // [bg, primary, accent] for the swatch
-  description: string;
-}
-
-const THEMES: ThemeConfig[] = [
-  {
-    value: 'system',
-    label: 'System',
-    icon: <MonitorIcon className="w-3.5 h-3.5" />,
-    colors: ['#F9F9F9', '#6B5B4F', '#E8DFD5'],
-    description: 'Follows your OS',
-  },
-  {
-    value: 'light',
-    label: 'Light',
-    icon: <SunIcon className="w-3.5 h-3.5" />,
-    colors: ['#FAFAFA', '#6B5B4F', '#EBE0C8'],
-    description: 'Clean & bright',
-  },
-  {
-    value: 'dark',
-    label: 'Dark',
-    icon: <MoonStarIcon className="w-3.5 h-3.5" />,
-    colors: ['#1A1A1A', '#E8D5A3', '#3A3020'],
-    description: 'Dim & focused',
-  },
-  {
-    value: 'colourful',
-    label: 'Colorful',
-    icon: <span className="text-[10px] font-pixel leading-none">C</span>,
-    colors: ['#3D3428', '#C4A96A', '#5A4D3A'],
-    description: 'Warm & earthy',
-  },
-  {
-    value: 't3chat',
-    label: 'T3 Chat',
-    icon: <span className="text-[10px] font-pixel leading-none">T3</span>,
-    colors: ['#2A1F35', '#9B2B5A', '#4A2D5A'],
-    description: 'Bold & vibrant',
-  },
-  {
-    value: 'claudedark',
-    label: 'Claude Dark',
-    icon: <span className="text-[10px] font-pixel leading-none">CD</span>,
-    colors: ['#352F28', '#C07A3E', '#2A2520'],
-    description: 'Ink & paper, dark',
-  },
-  {
-    value: 'claudelight',
-    label: 'Claude Light',
-    icon: <span className="text-[10px] font-pixel leading-none">CL</span>,
-    colors: ['#F5F0E8', '#B86030', '#E8DDD0'],
-    description: 'Ink & paper, light',
-  },
-  {
-    value: 'neutrallight',
-    label: 'Neutral Light',
-    icon: <span className="text-[10px] font-pixel leading-none">NL</span>,
-    colors: ['#FFFFFF', '#BF6E35', '#F1F1F1'],
-    description: 'Minimal & warm',
-  },
-  {
-    value: 'neutraldark',
-    label: 'Neutral Dark',
-    icon: <span className="text-[10px] font-pixel leading-none">ND</span>,
-    colors: ['#252525', '#9C5B2C', '#434343'],
-    description: 'Muted & focused',
-  },
-];
-
-function ThemeSwatch({ colors, size = 'sm' }: { colors: [string, string, string]; size?: 'sm' | 'md' }) {
+function ThemeSwatch({ colors, size = 'sm' }: { colors: ThemeColors; size?: 'sm' | 'md' }) {
   const s = size === 'sm' ? 16 : 20;
   return (
-    <svg width={s} height={s} viewBox="0 0 20 20" className="shrink-0 rounded-[4px] border border-border/50 overflow-hidden">
+    <svg
+      width={s}
+      height={s}
+      viewBox="0 0 20 20"
+      className="shrink-0 rounded-[4px] border border-border/50 overflow-hidden"
+    >
       <rect width="20" height="20" fill={colors[0]} />
       <circle cx="7" cy="10" r="4" fill={colors[1]} />
       <rect x="12" y="6" width="6" height="8" rx="1.5" fill={colors[2]} />
@@ -125,7 +57,7 @@ function ThemeSwitcher() {
     return <div className="h-8 w-8 rounded-full bg-muted/30" />;
   }
 
-  const currentTheme = THEMES.find((t) => t.value === theme) || THEMES[0];
+  const currentTheme = getThemeConfig(theme);
 
   return (
     <div ref={containerRef} className="relative">
@@ -184,9 +116,7 @@ function ThemeSwitcher() {
                     <div className="text-xs font-medium leading-tight">{t.label}</div>
                     <div className="text-[10px] text-muted-foreground leading-tight mt-0.5">{t.description}</div>
                   </div>
-                  {isActive && (
-                    <div className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />
-                  )}
+                  {isActive && <div className="w-1.5 h-1.5 rounded-full bg-primary shrink-0" />}
                 </button>
               );
             })}

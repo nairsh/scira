@@ -23,6 +23,7 @@ interface Attachment {
   mediaType?: string;
   url: string;
   size: number;
+  fileId?: string;
 }
 
 export type ChatAction =

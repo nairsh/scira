@@ -1,47 +1,18 @@
 import { rerank, tool, UIMessageStreamWriter } from 'ai';
 import { z } from 'zod';
-import { VectorStoreIndex, BaseRetriever } from '@vectorstores/core';
-import { PDFReader } from '@vectorstores/readers/pdf';
-import { CSVReader } from '@vectorstores/readers/csv';
-import { DocxReader } from '@vectorstores/readers/docx';
-import { ExcelReader } from '@vectorstores/excel';
-import { vercelEmbedding } from '@vectorstores/vercel';
-import { cohere } from "@ai-sdk/cohere";
-import { all, allSettled } from 'better-all';
+import { cohere } from '@ai-sdk/cohere';
+import { all } from 'better-all';
 import { ChatMessage } from '@/lib/types';
 import { getBetterAllOptions } from '@/lib/better-all';
+import {
+  DocumentAttachment,
+  IndexedDocumentAttachment,
+  isSupportedDocumentMimeType,
+  resolveIndexedDocumentAttachments,
+  searchDocumentIndex,
+} from '@/lib/document-index';
 
-const FILE_READERS = {
-  'application/pdf': () => new PDFReader(),
-  'text/csv': () => new CSVReader(),
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': () => new DocxReader(),
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet': () =>
-    new ExcelReader({
-      sheetSpecifier: 0,
-      concatRows: true,
-      fieldSeparator: ',',
-      keyValueSeparator: ':',
-    }),
-  'application/vnd.ms-excel': () =>
-    new ExcelReader({
-      sheetSpecifier: 0,
-      concatRows: true,
-      fieldSeparator: ',',
-      keyValueSeparator: ':',
-    }),
-} as const;
-
-type SupportedMimeType = keyof typeof FILE_READERS;
-
-function isSupportedMimeType(mimeType: string): mimeType is SupportedMimeType {
-  return mimeType in FILE_READERS;
-}
-
-interface FileContext {
-  url: string;
-  contentType: string;
-  name?: string;
-}
+type FileContext = DocumentAttachment;
 
 interface FileQueryResult {
   fileName: string;
@@ -54,97 +25,21 @@ interface QuerySearchResult {
   results: FileQueryResult[];
 }
 
-async function createRetriever(file: FileContext): Promise<BaseRetriever> {
-  const mimeType = file.contentType;
-
-  if (!isSupportedMimeType(mimeType)) {
-    throw new Error(`Unsupported file type: ${mimeType}. Supported types: ${Object.keys(FILE_READERS).join(', ')}`);
-  }
-
-  // Fetch the file content
-  const response = await fetch(file.url);
-  if (!response.ok) throw new Error(`Failed to fetch file: ${response.statusText}`);
-
-  const content = new Uint8Array(await response.arrayBuffer());
-  const reader = FILE_READERS[mimeType]();
-  const documents = await reader.loadDataAsContent(content);
-
-  // Create vector store index
-  const index = await VectorStoreIndex.fromDocuments(documents, {
-    embedFunc: vercelEmbedding(cohere.embedding('embed-v4.0')),
-  });
-
-  // Create retriever with higher similarity top K for more results
-  return index.asRetriever({ similarityTopK: 10 });
-}
-
-async function buildRetrieversByUrl(files: FileContext[]) {
-  const tasks = files.reduce(
-    (acc, file, index) => {
-      const fileKey = `${index}:${file.name || new URL(file.url).pathname.split('/').pop() || 'unknown'}`;
-      acc[fileKey] = async function () {
-        const retriever = await createRetriever(file);
-        return [file.url, retriever] as const;
-      };
-      return acc;
-    },
-    {} as Record<string, () => Promise<readonly [string, BaseRetriever]>>,
-  );
-
-  const settled = await allSettled(tasks, getBetterAllOptions());
-  const retrieversByUrl = new Map<string, BaseRetriever>();
-
-  for (const [fileKey, result] of Object.entries(settled)) {
-    if (result.status === 'fulfilled') {
-      const [url, retriever] = result.value;
-      retrieversByUrl.set(url, retriever);
-      continue;
-    }
-    console.error(`Error indexing file ${fileKey}:`, result.reason);
-  }
-
-  return retrieversByUrl;
-}
-
 async function searchFiles(
   query: string,
-  supportedFiles: FileContext[],
-  retrieversByUrl: Map<string, BaseRetriever>,
+  userId: string,
+  indexedFiles: IndexedDocumentAttachment[],
   maxResults: number = 5,
-  shouldRerank: boolean = false
+  shouldRerank: boolean = false,
 ): Promise<FileQueryResult[]> {
-  const fileTasks = supportedFiles.reduce(
-    (tasks, file, index) => {
-      const retriever = retrieversByUrl.get(file.url);
-      if (!retriever) return tasks;
-
-      const fileKey = `${index}:${file.name || new URL(file.url).pathname.split('/').pop() || 'unknown'}`;
-      tasks[fileKey] = async function () {
-        const nodes = await retriever.retrieve({ query });
-
-        return nodes.map((nodeWithScore) => {
-          const node = nodeWithScore.node as any;
-          return {
-            fileName: file.name || new URL(file.url).pathname.split('/').pop() || 'unknown',
-            content: node.text || node.getContent?.() || '',
-            score: nodeWithScore.score || 0,
-          };
-        });
-      };
-
-      return tasks;
-    },
-    {} as Record<string, () => Promise<FileQueryResult[]>>,
-  );
-
-  const settledResultsByFile = await allSettled(fileTasks, getBetterAllOptions());
-  const allResults = Object.entries(settledResultsByFile).flatMap(([fileKey, settled]) => {
-    if (settled.status === 'fulfilled') return settled.value;
-    console.error(`Error searching file ${fileKey}:`, settled.reason);
-    return [];
+  const candidateCount = shouldRerank ? Math.max(maxResults * 4, 20) : maxResults;
+  const allResults = await searchDocumentIndex({
+    userId,
+    fileIds: indexedFiles.map((file) => file.fileId),
+    query,
+    limit: candidateCount,
   });
 
-  // Rerank if enabled and we have results
   if (shouldRerank && allResults.length > 0) {
     const { ranking } = await rerank({
       model: cohere.reranking('rerank-v4.0-pro'),
@@ -159,14 +54,18 @@ async function searchFiles(
     }));
   }
 
-  // Sort by score and take top results
-  allResults.sort((a, b) => b.score - a.score);
   return allResults.slice(0, maxResults);
 }
 
-export function createFileQuerySearchTool(files: FileContext[], dataStream?: UIMessageStreamWriter<ChatMessage>) {
-  // Filter to only supported files
-  const supportedFiles = files.filter((f) => isSupportedMimeType(f.contentType));
+export function createFileQuerySearchTool(
+  files: FileContext[],
+  dataStream?: UIMessageStreamWriter<ChatMessage>,
+  userId?: string,
+) {
+  const supportedFiles = files.filter((f) => isSupportedDocumentMimeType(f.contentType));
+  const indexedFilesPromise = userId
+    ? resolveIndexedDocumentAttachments(userId, supportedFiles)
+    : Promise.resolve({ indexed: [], missing: supportedFiles });
 
   if (supportedFiles.length === 0) {
     // Return a dummy tool that explains no files are available
@@ -193,25 +92,31 @@ export function createFileQuerySearchTool(files: FileContext[], dataStream?: UIM
         .array(z.string())
         .min(1)
         .max(5)
-        .describe('Array of search queries (1-5) to find information in the uploaded files. Use multiple queries to search for different aspects or topics.'),
-      maxResults: z
-        .number()
-        .min(1)
-        .max(20)
-        .optional()
-        .default(10)
-        .describe('Maximum results per query (default: 10)'),
+        .describe(
+          'Array of search queries (1-5) to find information in the uploaded files. Use multiple queries to search for different aspects or topics.',
+        ),
+      maxResults: z.number().min(1).max(20).optional().default(10).describe('Maximum results per query (default: 10)'),
       rerank: z
         .boolean()
         .optional()
         .default(false)
-        .describe('Whether to rerank results using Cohere rerank-v3.5 for improved relevance (adds ~100-300ms latency)'),
+        .describe('Whether to rerank results using Cohere rerank-v4.0-pro when configured (adds ~100-300ms latency)'),
     }),
     execute: async ({ queries, maxResults = 10, rerank: shouldRerank = false }) => {
       try {
-        console.log('🔍 [FileQuerySearch] Reranking:', shouldRerank);
-        // Index first (independent step), then search and return results.
-        const retrieversByUrl = await buildRetrieversByUrl(supportedFiles);
+        if (!process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
+          throw new Error('Document search is not configured: GOOGLE_GENERATIVE_AI_API_KEY is missing');
+        }
+        if (!userId) {
+          throw new Error('Document search requires an authenticated user');
+        }
+
+        const rerankEnabled = shouldRerank && Boolean(process.env.COHERE_API_KEY);
+        console.log('🔍 [FileQuerySearch] Reranking:', rerankEnabled);
+        const { indexed, missing } = await indexedFilesPromise;
+        if (indexed.length === 0) {
+          throw new Error('These documents have not been indexed yet. Upload them again to create the search index.');
+        }
 
         const searchPromises = queries.map(async (query, index) => {
           try {
@@ -228,7 +133,7 @@ export function createFileQuerySearchTool(files: FileContext[], dataStream?: UIM
               },
             });
 
-            const results = await searchFiles(query, supportedFiles, retrieversByUrl, maxResults, shouldRerank);
+            const results = await searchFiles(query, userId, indexed, maxResults, rerankEnabled);
 
             // Send completion notification
             dataStream?.write({
@@ -277,8 +182,9 @@ export function createFileQuerySearchTool(files: FileContext[], dataStream?: UIM
           success: true,
           searches,
           totalResults,
-          filesSearched: supportedFiles.map((f) => f.name || 'file'),
-          reranked: shouldRerank,
+          filesSearched: indexed.map((f) => f.name || 'file'),
+          filesNotIndexed: missing.map((f) => f.name || 'file'),
+          reranked: rerankEnabled,
         };
       } catch (error) {
         console.error('File query search error:', error);

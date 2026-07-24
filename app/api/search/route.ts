@@ -32,7 +32,13 @@ import {
   getModelProvider,
   resolveLanguageModel,
 } from '@/ai/providers';
-import { AUTH_DISABLED, getComparableModelId, isCustomModel } from '@/ai/models';
+import {
+  AUTH_DISABLED,
+  getComparableModelId,
+  isCustomModel,
+  resolveReasoningEffort,
+  type ReasoningEffortPreference as SharedReasoningEffortPreference,
+} from '@/ai/models';
 import { getUserProviderKeys } from '@/lib/server-provider-keys';
 import type { ProviderApiKeys } from '@/lib/local-settings';
 import {
@@ -166,9 +172,9 @@ interface CriticalChecksResult {
   shouldBypassLimits?: boolean;
 }
 
-type ReasoningEffortPreference = 'auto' | 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
+type ReasoningEffortPreference = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
-function normalizeReasoningEffortPreference(value: unknown): ReasoningEffortPreference {
+function normalizeReasoningEffortPreference(value: unknown): ReasoningEffortPreference | 'auto' {
   switch (value) {
     case 'auto':
     case 'off':
@@ -184,7 +190,7 @@ function normalizeReasoningEffortPreference(value: unknown): ReasoningEffortPref
   }
 }
 
-function toThreeLevelReasoningEffort(preference: Exclude<ReasoningEffortPreference, 'auto' | 'off'>) {
+function toThreeLevelReasoningEffort(preference: Exclude<ReasoningEffortPreference, 'off'>) {
   switch (preference) {
     case 'minimal':
     case 'low':
@@ -199,7 +205,7 @@ function toThreeLevelReasoningEffort(preference: Exclude<ReasoningEffortPreferen
 }
 
 function toBudget(
-  preference: Exclude<ReasoningEffortPreference, 'auto'>,
+  preference: ReasoningEffortPreference,
   levels: { low: number; medium: number; high: number; xhigh?: number; max?: number },
 ) {
   switch (preference) {
@@ -223,11 +229,17 @@ function normalizeModelId(modelId: string) {
   // Strip the custom-endpoint prefix and any vendor route segment (LiteLLM
   // ids like `custom:openai/gpt-5.2`) so capability pattern checks see the
   // underlying model id.
-  return getComparableModelId(modelId).toLowerCase().replace(/^scira-/, '');
+  return getComparableModelId(modelId)
+    .toLowerCase()
+    .replace(/^scira-/, '');
 }
 
 function isLatestOpenAIFamily(modelId: string) {
-  return /^gpt-5\.(1|2|4|5)(?:$|[-.])/.test(normalizeModelId(modelId));
+  return /^gpt-5\.(1|2|3|4|5|6)(?:$|[-.])/.test(normalizeModelId(modelId));
+}
+
+function isOpenAIGpt56Family(modelId: string) {
+  return /^gpt-5\.6(?:$|[-.])/.test(normalizeModelId(modelId));
 }
 
 function isOpenAICodexFamily(modelId: string) {
@@ -235,15 +247,16 @@ function isOpenAICodexFamily(modelId: string) {
 }
 
 function isOpenAIProFamily(modelId: string) {
-  return /^(gpt-5-pro|gpt-5\.(4|5)-pro)(?:$|[-.])/.test(normalizeModelId(modelId));
+  return /^(gpt-5-pro|gpt-5\.(4|5|6)-pro)(?:$|[-.])/.test(normalizeModelId(modelId));
 }
 
-function toOpenAIReasoningEffortForModel(modelId: string, preference: Exclude<ReasoningEffortPreference, 'auto'>) {
+function toOpenAIReasoningEffortForModel(modelId: string, preference: ReasoningEffortPreference) {
   if (isOpenAIProFamily(modelId)) {
     if (normalizeModelId(modelId).startsWith('gpt-5-pro')) return 'high' as const;
     switch (preference) {
-      case 'xhigh':
       case 'max':
+        return isOpenAIGpt56Family(modelId) ? ('max' as const) : ('xhigh' as const);
+      case 'xhigh':
         return 'xhigh' as const;
       case 'high':
         return 'high' as const;
@@ -252,6 +265,7 @@ function toOpenAIReasoningEffortForModel(modelId: string, preference: Exclude<Re
     }
   }
 
+  // GPT-5.1+ use none/low/medium/high/xhigh; GPT-5.6 also supports max.
   if (isLatestOpenAIFamily(modelId) && !isOpenAICodexFamily(modelId)) {
     switch (preference) {
       case 'off':
@@ -261,8 +275,9 @@ function toOpenAIReasoningEffortForModel(modelId: string, preference: Exclude<Re
         return 'low' as const;
       case 'medium':
         return 'medium' as const;
-      case 'xhigh':
       case 'max':
+        return isOpenAIGpt56Family(modelId) ? ('max' as const) : ('xhigh' as const);
+      case 'xhigh':
         return 'xhigh' as const;
       case 'high':
         return 'high' as const;
@@ -277,17 +292,18 @@ function toOpenAIReasoningEffortForModel(modelId: string, preference: Exclude<Re
         return 'low' as const;
       case 'medium':
         return 'medium' as const;
-      case 'xhigh':
       case 'max':
+        return isOpenAIGpt56Family(modelId) ? ('max' as const) : ('xhigh' as const);
+      case 'xhigh':
         return 'xhigh' as const;
       case 'high':
         return 'high' as const;
     }
   }
 
+  // Original GPT-5 and other OpenAI reasoning models: minimal/low/medium/high
   switch (preference) {
     case 'off':
-      return 'minimal' as const;
     case 'minimal':
       return 'minimal' as const;
     case 'low':
@@ -296,16 +312,12 @@ function toOpenAIReasoningEffortForModel(modelId: string, preference: Exclude<Re
       return 'medium' as const;
     case 'xhigh':
     case 'max':
-      return 'high' as const;
     case 'high':
       return 'high' as const;
   }
 }
 
-function toAnthropicEffortForModel(
-  modelId: string,
-  preference: Exclude<ReasoningEffortPreference, 'auto' | 'off'>,
-) {
+function toAnthropicEffortForModel(modelId: string, preference: Exclude<ReasoningEffortPreference, 'off'>) {
   const normalized = normalizeModelId(modelId);
 
   if (
@@ -333,12 +345,12 @@ function toAnthropicEffortForModel(
     normalized.includes('anthropic-opus-4.7') ||
     normalized.includes('anthropic-opus-4.8') ||
     normalized.includes('anthropic-fable-5') ||
-    normalized.includes('anthropic-mythos-5')
-    || normalized.startsWith('claude-sonnet-5')
-    || normalized.startsWith('claude-opus-4.7')
-    || normalized.startsWith('claude-opus-4.8')
-    || normalized.startsWith('claude-fable-5')
-    || normalized.startsWith('claude-mythos-5')
+    normalized.includes('anthropic-mythos-5') ||
+    normalized.startsWith('claude-sonnet-5') ||
+    normalized.startsWith('claude-opus-4.7') ||
+    normalized.startsWith('claude-opus-4.8') ||
+    normalized.startsWith('claude-fable-5') ||
+    normalized.startsWith('claude-mythos-5')
   ) {
     switch (preference) {
       case 'minimal':
@@ -363,8 +375,6 @@ function getGemini2_5ThinkingBudget(modelId: string, preference: ReasoningEffort
   const isPro = normalizedModel === 'google-pro-think' || normalizedModel.startsWith('gemini-2.5-pro');
 
   switch (preference) {
-    case 'auto':
-      return null;
     case 'off':
       return isPro ? 1024 : 0;
     case 'minimal':
@@ -380,10 +390,13 @@ function getGemini2_5ThinkingBudget(modelId: string, preference: ReasoningEffort
 }
 
 function getGemini3ThinkingConfig(modelId: string, preference: ReasoningEffortPreference) {
-  if (preference === 'auto') return null;
-
   const normalizedModel = normalizeModelId(modelId);
-  const minimumLevel = normalizedModel === 'gemini-3.1-pro' ? 'low' : 'minimal';
+  const isPro =
+    normalizedModel === 'google-pro-think' ||
+    normalizedModel.startsWith('gemini-3.1-pro') ||
+    normalizedModel.startsWith('gemini-3-pro');
+  // Pro models reject minimal; Flash supports it.
+  const minimumLevel = isPro ? ('low' as const) : ('minimal' as const);
 
   if (preference === 'off') {
     return {
@@ -392,9 +405,15 @@ function getGemini3ThinkingConfig(modelId: string, preference: ReasoningEffortPr
     } as const;
   }
 
+  let thinkingLevel: 'minimal' | 'low' | 'medium' | 'high';
+  if (preference === 'minimal') {
+    thinkingLevel = isPro ? 'low' : 'minimal';
+  } else {
+    thinkingLevel = toThreeLevelReasoningEffort(preference);
+  }
+
   return {
-    thinkingLevel:
-      preference === 'minimal' ? ('minimal' as const) : toThreeLevelReasoningEffort(preference),
+    thinkingLevel,
     includeThoughts: true,
   } as const;
 }
@@ -670,8 +689,7 @@ function initializeChatAndChecks({
           // projects do not delay the auto-title path.
           const projectIdResolved = projectIdPromise ? projectIdPromise.catch(() => null) : Promise.resolve(null);
           // Title from the first user message in the thread (conversation opener).
-          const firstUserMessage =
-            messages.find((message) => message?.role === 'user') ?? messages[0];
+          const firstUserMessage = messages.find((message) => message?.role === 'user') ?? messages[0];
           const titlePromise = import('@/lib/search/chat-title')
             .then(({ generateTitleFromUserMessage }) =>
               generateTitleFromUserMessage({
@@ -744,7 +762,8 @@ export async function POST(req: Request) {
     projectId: requestProjectId,
     councilModels,
   } = await req.json();
-  const reasoningEffort = normalizeReasoningEffortPreference(rawReasoningEffort);
+  // May still be "auto" from older clients; resolved against the final model later.
+  const requestedReasoningEffort = normalizeReasoningEffortPreference(rawReasoningEffort);
   recordTiming('parse_request_body', opStart);
 
   if (!Array.isArray(requestMessages) || requestMessages.length === 0) {
@@ -1098,7 +1117,7 @@ export async function POST(req: Request) {
   ];
 
   // Collect all document files from all messages in the conversation
-  const contextFiles: Array<{ url: string; contentType: string; name?: string }> = [];
+  const contextFiles: Array<{ url: string; contentType: string; name?: string; fileId?: string }> = [];
   const seenUrls = new Set<string>();
 
   for (const msg of hydratedMessages) {
@@ -1114,6 +1133,7 @@ export async function POST(req: Request) {
             url,
             contentType: mediaType,
             name: filePart.name,
+            fileId: filePart.fileId,
           });
         }
       }
@@ -1225,12 +1245,14 @@ export async function POST(req: Request) {
     }
   }
 
-  // The UI exposes reasoning effort while "Auto" is selected, so honor that by
-  // switching the default auto route to its reasoning-capable sibling when the
-  // request explicitly asks for extra thinking.
+  // When model-router Auto lands on a non-reasoning default, promote to the
+  // thinking sibling when the user asked for medium+ effort.
   if (
     requestedModel === 'scira-auto' &&
-    reasoningEffort !== 'auto' &&
+    (requestedReasoningEffort === 'medium' ||
+      requestedReasoningEffort === 'high' ||
+      requestedReasoningEffort === 'xhigh' ||
+      requestedReasoningEffort === 'max') &&
     (model === 'scira-auto' || model === 'scira-default')
   ) {
     model = 'scira-grok4.1-fast-thinking';
@@ -1482,13 +1504,20 @@ export async function POST(req: Request) {
         });
       }
 
-      const reasoningOverrideEnabled = reasoningEffort !== 'auto';
-      const openAIReasoningEffort = reasoningOverrideEnabled ? toOpenAIReasoningEffortForModel(model, reasoningEffort) : null;
+      // Always resolve to an explicit, model-valid level (no "auto" pass-through).
+      const reasoningEffort: SharedReasoningEffortPreference = resolveReasoningEffort(
+        model,
+        requestedReasoningEffort,
+      );
+      const openAIReasoningEffort = toOpenAIReasoningEffortForModel(model, reasoningEffort);
       const normalizedModel = normalizeModelId(model);
       const modelProvider = getModelProvider(model);
       const isOpenAIReasoningModel = modelProvider === 'openai' && hasReasoningSupport(model);
       const isOpenAIPriorityModel =
-        normalizedModel.startsWith('gpt-5.4') || model === 'scira-gpt-5.4-thinking' || model === 'scira-gpt-5.4-thinking-xhigh';
+        normalizedModel.startsWith('gpt-5.4') ||
+        normalizedModel.startsWith('gpt-5.6') ||
+        model === 'scira-gpt-5.4-thinking' ||
+        model === 'scira-gpt-5.4-thinking-xhigh';
       const isOpenAICacheableModel =
         isLatestOpenAIFamily(model) ||
         normalizedModel === 'gpt-5' ||
@@ -1514,7 +1543,8 @@ export async function POST(req: Request) {
         normalizedModel.startsWith('gemini-3-flash') ||
         normalizedModel.startsWith('gemini-3.1-pro') ||
         normalizedModel.startsWith('gemini-3.1-flash-lite') ||
-        normalizedModel.startsWith('gemini-3.5-flash');
+        normalizedModel.startsWith('gemini-3.5-flash') ||
+        normalizedModel.startsWith('gemini-3.6-flash');
       const isAnthropicLegacyThinkingModel =
         model === 'scira-anthropic-think' || model === 'scira-anthropic-opus-think';
       const isAnthropic46AdaptiveModel =
@@ -1533,32 +1563,39 @@ export async function POST(req: Request) {
         normalizedModel.startsWith('mistral-small-latest') ||
         normalizedModel.startsWith('mistral-medium-3-5');
       const threeLevelReasoningEffort =
-        reasoningEffort !== 'auto' && reasoningEffort !== 'off' ? toThreeLevelReasoningEffort(reasoningEffort) : null;
+        reasoningEffort !== 'off' ? toThreeLevelReasoningEffort(reasoningEffort) : null;
       const anthropicReasoningEffort =
-        reasoningEffort !== 'auto' && reasoningEffort !== 'off' ? toAnthropicEffortForModel(model, reasoningEffort) : null;
-      const isXaiMultiAgentReasoningModel = shouldUseXaiMultiAgent || normalizedModel.startsWith('grok-4.20-multi-agent');
+        reasoningEffort !== 'off' ? toAnthropicEffortForModel(model, reasoningEffort) : null;
+      const isXaiMultiAgentReasoningModel =
+        shouldUseXaiMultiAgent || normalizedModel.startsWith('grok-4.20-multi-agent');
+      // Grok 4.5-style models cannot disable reasoning; map off → low.
       const xaiReasoningEffort =
-        reasoningEffort === 'auto'
-          ? null
-          : reasoningEffort === 'off'
-            ? isXaiMultiAgentReasoningModel
-              ? 'low'
-              : 'none'
-            : reasoningEffort === 'minimal'
-              ? 'low'
-              : reasoningEffort === 'xhigh' || reasoningEffort === 'max'
-                ? isXaiMultiAgentReasoningModel
-                  ? 'xhigh'
-                  : 'high'
-                : threeLevelReasoningEffort;
-      const anthropicBudgetTokens = reasoningOverrideEnabled
-        ? toBudget(reasoningEffort, { low: 1024, medium: 4000, high: 8000, max: 16000 })
-        : null;
+        reasoningEffort === 'off'
+          ? isXaiMultiAgentReasoningModel
+            ? ('low' as const)
+            : ('low' as const)
+          : reasoningEffort === 'minimal'
+            ? ('low' as const)
+            : reasoningEffort === 'xhigh' || reasoningEffort === 'max'
+              ? isXaiMultiAgentReasoningModel
+                ? ('xhigh' as const)
+                : ('high' as const)
+              : threeLevelReasoningEffort;
+      const anthropicBudgetTokens = toBudget(reasoningEffort, {
+        low: 1024,
+        medium: 4000,
+        high: 8000,
+        max: 16000,
+      });
       const googleThinkingBudget = getGemini2_5ThinkingBudget(model, reasoningEffort);
       const gemini3ThinkingConfig = getGemini3ThinkingConfig(model, reasoningEffort);
-      const cohereThinkingBudget = reasoningOverrideEnabled
-        ? toBudget(reasoningEffort, { low: 256, medium: 1000, high: 2000, xhigh: 3000, max: 4000 })
-        : null;
+      const cohereThinkingBudget = toBudget(reasoningEffort, {
+        low: 256,
+        medium: 1000,
+        high: 2000,
+        xhigh: 3000,
+        max: 4000,
+      });
       const supportsAdjustableXaiReasoning =
         model === 'scira-grok4.1-fast-thinking' ||
         model === 'scira-grok-4-fast-think' ||
@@ -1567,7 +1604,9 @@ export async function POST(req: Request) {
         normalizedModel.startsWith('grok-4.20-multi-agent');
 
       const result = streamText({
-        model: shouldUseXaiMultiAgent ? xai.responses('grok-4.20-multi-agent') : resolveLanguageModel(model, userProviderKeys),
+        model: shouldUseXaiMultiAgent
+          ? xai.responses('grok-4.20-multi-agent')
+          : resolveLanguageModel(model, userProviderKeys),
         messages: processedMessages,
         ...getModelParameters(shouldUseXaiMultiAgent ? 'grok-4.20-multi-agent' : model),
         stopWhen: stepCountIs(shouldUseXaiMultiAgent ? 5 : group === 'mcp' || group === 'chat' ? 50 : 5),
@@ -1769,7 +1808,9 @@ export async function POST(req: Request) {
                 paralelFunctionCalling: true,
               }
             : {
-                ...(supportsAdjustableXaiReasoning && xaiReasoningEffort ? { reasoningEffort: xaiReasoningEffort } : {}),
+                ...(supportsAdjustableXaiReasoning && xaiReasoningEffort
+                  ? { reasoningEffort: xaiReasoningEffort }
+                  : {}),
                 parallel_function_calling: false,
                 parallel_tool_calls: false,
                 parallelToolCalls: false,
@@ -1878,7 +1919,7 @@ export async function POST(req: Request) {
           alibaba: {
             ...(model === 'scira-qwen-3-max-preview-thinking'
               ? {
-                  enable_thinking: reasoningEffort === 'auto' ? true : reasoningEffort !== 'off',
+                  enable_thinking: reasoningEffort !== 'off',
                 }
               : {}),
             ...(model === 'scira-qwen-3.5-flash'
@@ -1895,7 +1936,9 @@ export async function POST(req: Request) {
               : {}),
             ...(model === 'scira-kimi-k2.5-thinking'
               ? {
-                  thinking: { type: reasoningEffort === 'auto' ? 'enabled' : reasoningEffort === 'off' ? 'disabled' : 'enabled' },
+                  thinking: {
+                    type: reasoningEffort === 'off' ? 'disabled' : 'enabled',
+                  },
                 }
               : {}),
           },
@@ -1907,14 +1950,16 @@ export async function POST(req: Request) {
               : {}),
             ...(model === 'scira-kimi-k2.5-thinking'
               ? {
-                  thinking: { type: reasoningEffort === 'auto' ? 'enabled' : reasoningEffort === 'off' ? 'disabled' : 'enabled' },
+                  thinking: {
+                    type: reasoningEffort === 'off' ? 'disabled' : 'enabled',
+                  },
                 }
               : {}),
           },
           novita: {
             ...(model === 'scira-deepseek-chat-think-exp'
               ? {
-                  enable_thinking: reasoningEffort === 'auto' ? true : reasoningEffort !== 'off',
+                  enable_thinking: reasoningEffort !== 'off',
                 }
               : {}),
             ...(model === 'scira-qwen-3.5'
@@ -1925,24 +1970,20 @@ export async function POST(req: Request) {
           },
           mistral: {
             ...(isMistralReasoningModel
-              ? reasoningEffort === 'auto'
-                ? {}
-                : {
-                    reasoning_effort: reasoningEffort === 'off' ? 'none' : 'high',
-                  }
+              ? {
+                  reasoning_effort: reasoningEffort === 'off' ? 'none' : 'high',
+                }
               : {}),
           },
           inception: {
             ...(model === 'scira-mercury-2'
               ? {
                   reasoning_effort:
-                    reasoningEffort === 'auto'
-                      ? 'high'
-                      : reasoningEffort === 'off'
-                        ? 'low'
-                        : reasoningEffort === 'xhigh' || reasoningEffort === 'max'
-                          ? 'high'
-                          : threeLevelReasoningEffort ?? 'low',
+                    reasoningEffort === 'off'
+                      ? 'low'
+                      : reasoningEffort === 'xhigh' || reasoningEffort === 'max'
+                        ? 'high'
+                        : (threeLevelReasoningEffort ?? 'low'),
                   reasoning_summary: true,
                   reasoning_summary_wait: true,
                 }
