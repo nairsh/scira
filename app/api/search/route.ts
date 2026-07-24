@@ -16,6 +16,7 @@ import {
   FilePart,
   InferUIMessageChunk,
   AsyncIterableStream,
+  smoothStream,
 } from 'ai';
 import { pipeJsonRender } from '@json-render/core';
 import {
