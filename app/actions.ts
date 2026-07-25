@@ -10,7 +10,6 @@ import { getUser } from '@/lib/auth-utils';
 import { hasVisionSupport, resolveLanguageModel, scira, type ModelProvider } from '@/ai/providers';
 import {
   getChatsByUserId,
-  getRecentChatsByUserId,
   deleteChatById,
   updateChatVisibilityById,
   getChatById,
@@ -187,7 +186,7 @@ export async function fetchProviderModelsAction(
     const { fetchProviderModelsFromApi } = await import('@/lib/provider-models-server');
     const models = await fetchProviderModelsFromApi({ provider, apiKey, baseUrl });
     const nextCatalogs: ProviderModelCatalogs = {
-      ...(((preferences?.preferences?.['scira-provider-model-catalogs'] as ProviderModelCatalogs | undefined) ?? {})),
+      ...((preferences?.preferences?.['scira-provider-model-catalogs'] as ProviderModelCatalogs | undefined) ?? {}),
       [provider]: models,
     };
 
@@ -360,9 +359,7 @@ export async function enhancePrompt(raw: string) {
     const [preferences, userKeys] = auth?.userId
       ? await Promise.all([
           getCachedUserPreferencesByUserId(auth.userId),
-          import('@/lib/server-provider-keys').then(({ getUserProviderKeys }) =>
-            getUserProviderKeys(auth.userId),
-          ),
+          import('@/lib/server-provider-keys').then(({ getUserProviderKeys }) => getUserProviderKeys(auth.userId)),
         ])
       : [null, {}];
     const taskModel = (preferences?.preferences?.['scira-task-model'] as string | undefined) || 'scira-name';
@@ -433,35 +430,6 @@ export async function generateSpeech(text: string): Promise<GenerateSpeechResult
 export async function getGroupConfig(...args: Parameters<typeof getSearchGroupConfig>) {
   'use server';
   return getSearchGroupConfig(...args);
-}
-
-// Lightweight function for sidebar recent chats - minimal payload, no cursor pagination
-export async function getRecentChats(
-  userId: string,
-  limit: number = 8,
-): Promise<{
-  chats: Array<{
-    id: string;
-    title: string;
-    createdAt: Date;
-    updatedAt: Date;
-    isPinned: boolean;
-    visibility: 'public' | 'private';
-    projectId: string | null;
-    projectName: string | null;
-  }>;
-  hasMore: boolean;
-}> {
-  'use server';
-
-  if (!userId) return { chats: [], hasMore: false };
-
-  try {
-    return await getRecentChatsByUserId({ userId, limit });
-  } catch (error) {
-    console.error('Error fetching recent chats:', error);
-    return { chats: [], hasMore: false };
-  }
 }
 
 // Add functions to fetch user chats
@@ -1586,13 +1554,7 @@ export async function saveUserPreferences(
   preferences: Partial<{
     'scira-search-provider'?: 'exa' | 'parallel' | 'firecrawl';
     'scira-extreme-search-model'?:
-      | 'scira-ext-1'
-      | 'scira-ext-2'
-      | 'scira-ext-4'
-      | 'scira-ext-5'
-      | 'scira-ext-6'
-      | 'scira-ext-7'
-      | 'scira-ext-8';
+      'scira-ext-1' | 'scira-ext-2' | 'scira-ext-4' | 'scira-ext-5' | 'scira-ext-6' | 'scira-ext-7' | 'scira-ext-8';
     'scira-group-order'?: string[];
     'scira-model-order-global'?: string[];
     'scira-blur-personal-info'?: boolean;

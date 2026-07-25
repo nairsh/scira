@@ -49,14 +49,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  deleteChat,
-  getRecentChats,
-  getUserChats,
-  updateChatPinned,
-  updateChatTitle,
-  updateChatVisibility,
-} from '@/app/actions';
+import { deleteChat, getUserChats, updateChatPinned, updateChatTitle, updateChatVisibility } from '@/app/actions';
 import {
   Sidebar,
   SidebarContent,
@@ -101,6 +94,22 @@ import { sileo } from 'sileo';
 import { signOut } from '@/lib/auth-client';
 
 type VisibilityType = 'public' | 'private';
+
+interface RecentChat {
+  id: string;
+  title: string;
+  createdAt: Date | string;
+  updatedAt: Date | string;
+  isPinned: boolean;
+  visibility: VisibilityType;
+  projectId: string | null;
+  projectName: string | null;
+}
+
+interface RecentChatsResponse {
+  chats: RecentChat[];
+  hasMore: boolean;
+}
 
 type SignedOutLink = {
   id: string;
@@ -315,7 +324,7 @@ interface AppSidebarProps {
 }
 
 // Helper function to group chats by date
-const groupChatsByDate = (chats: any[]) => {
+const groupChatsByDate = (chats: RecentChat[]) => {
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const yesterday = new Date(today);
@@ -323,11 +332,11 @@ const groupChatsByDate = (chats: any[]) => {
   const weekAgo = new Date(today);
   weekAgo.setDate(weekAgo.getDate() - 7);
 
-  const groups: { label: string; chats: any[] }[] = [];
-  const todayChats: any[] = [];
-  const yesterdayChats: any[] = [];
-  const thisWeekChats: any[] = [];
-  const olderChats: any[] = [];
+  const groups: { label: string; chats: RecentChat[] }[] = [];
+  const todayChats: RecentChat[] = [];
+  const yesterdayChats: RecentChat[] = [];
+  const thisWeekChats: RecentChat[] = [];
+  const olderChats: RecentChat[] = [];
 
   chats.forEach((chat) => {
     const chatDate = new Date(chat.updatedAt || chat.createdAt);
@@ -362,22 +371,26 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
   const hasEnabledTools =
     isLookoutEnabled || isXqlEnabled || isVoiceEnabled || process.env.NEXT_PUBLIC_MCP_ENABLED === 'true';
   const [blurPersonalInfo] = useSyncedPreferences<boolean>('scira-blur-personal-info', false);
-  const [isRecentCollapsed, setIsRecentCollapsed] = React.useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
+  const [isRecentCollapsed, setIsRecentCollapsed] = React.useState(false);
+  const [hasRestoredRecentState, setHasRestoredRecentState] = React.useState(false);
+  React.useEffect(() => {
     try {
       const stored = window.localStorage.getItem('scira-recent-collapsed');
-      return stored ? JSON.parse(stored) : false;
+      if (stored) setIsRecentCollapsed(JSON.parse(stored));
     } catch {
-      return false;
+      // Ignore malformed or unavailable browser storage.
+    } finally {
+      setHasRestoredRecentState(true);
     }
-  });
+  }, []);
   React.useEffect(() => {
+    if (!hasRestoredRecentState) return;
     try {
       window.localStorage.setItem('scira-recent-collapsed', JSON.stringify(isRecentCollapsed));
     } catch {
-      // ignore
+      // Ignore unavailable browser storage.
     }
-  }, [isRecentCollapsed]);
+  }, [hasRestoredRecentState, isRecentCollapsed]);
 
   const { state, isMobile, setOpenMobile } = useSidebar();
   const [keyboardShortcutsOpen, setKeyboardShortcutsOpen] = React.useState(false);
@@ -400,18 +413,27 @@ export const AppSidebar = memo(({ user, onHistoryClick, isProUser }: AppSidebarP
   const [deleteTarget, setDeleteTarget] = React.useState<{ id: string; title?: string | null } | null>(null);
   const [isDeleting, setIsDeleting] = React.useState(false);
   const [openMenuChatId, setOpenMenuChatId] = React.useState<string | null>(null);
+  const [isClientReady, setIsClientReady] = React.useState(false);
+
+  React.useEffect(() => {
+    setIsClientReady(true);
+  }, []);
 
   // Fetch recent chats - lightweight query optimized for sidebar (only id, title, createdAt, visibility)
-  const { data: chatsData, isLoading: isChatsLoading } = useQuery({
+  const { data: chatsData, isLoading: isChatsLoading } = useQuery<RecentChatsResponse>({
     queryKey: ['recent-chats', user?.id],
     queryFn: async () => {
       if (!user?.id) return { chats: [], hasMore: false };
-      return await getRecentChats(user.id, 8);
+      const response = await fetch('/api/chats/recent?limit=8');
+      if (!response.ok) {
+        throw new Error(`Failed to load recent chats (${response.status})`);
+      }
+      return (await response.json()) as RecentChatsResponse;
     },
-    enabled: !!user?.id,
+    enabled: isClientReady && !!user?.id,
     refetchOnWindowFocus: false,
-    refetchOnMount: true,
-    staleTime: 0,
+    refetchOnMount: false,
+    staleTime: 1000 * 60,
     gcTime: 1000 * 60 * 5,
     refetchOnReconnect: true,
   });

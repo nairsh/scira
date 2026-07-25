@@ -42,10 +42,9 @@ import {
 import { getUserProviderKeys } from '@/lib/server-provider-keys';
 import type { ProviderApiKeys } from '@/lib/local-settings';
 import {
-  createStreamId,
+  createStreamIdWithMessage,
   getChatByIdForValidation,
-  getLatestStreamIdByChatId,
-  getLatestUserMessageIdByChatId,
+  getLatestStreamAndUserMessageIds,
   getMessagesByChatId,
   saveNewChatWithStream,
   saveMessages,
@@ -54,8 +53,7 @@ import {
   incrementAnthropicUsage,
   incrementGoogleUsage,
   updateChatTitleById,
-  getProjectById,
-  getProjectFiles,
+  getProjectContext,
 } from '@/lib/db/queries';
 import { ChatSDKError } from '@/lib/errors';
 import { after } from 'next/server';
@@ -431,6 +429,7 @@ interface ChatInitializationParams {
   isTemporaryChat: boolean;
   enableDetailedTiming?: boolean;
   projectIdPromise?: Promise<string | null>;
+  userMessage: DbMessage;
 }
 
 function initializeChatAndChecks({
@@ -446,6 +445,7 @@ function initializeChatAndChecks({
   isTemporaryChat,
   enableDetailedTiming = false,
   projectIdPromise,
+  userMessage,
 }: ChatInitializationParams): {
   criticalChecksPromise: Promise<CriticalChecksResult>;
   chatInitializationPromise: Promise<{ isNewChat: boolean; titlePromise: Promise<string> | null }>;
@@ -648,12 +648,22 @@ function initializeChatAndChecks({
 
   criticalChecksPromise = withTiming('chat_init.criticalResult_wait', criticalChecksPromise);
 
-  // For existing chats, start stream ID creation immediately (runs in parallel with critical checks)
+  // Pro users have no usage gate, so their existing-chat persistence can still
+  // overlap setup. Free users must pass usage checks before anything is written.
+  const existingChatForPersistencePromise = isProUser
+    ? validatedChatPromise
+    : Promise.all([validatedChatPromise, criticalChecksPromise]).then(([existingChat, criticalResult]) => {
+        if (!criticalResult.canProceed) {
+          throw criticalResult.error || new ChatSDKError('bad_request:api', 'Failed to verify user access');
+        }
+        return existingChat;
+      });
+
   const earlyStreamIdPromise = withTiming(
     'chat_init.streamIdCreated_wait',
-    validatedChatPromise.then(async (existingChat) => {
+    existingChatForPersistencePromise.then(async (existingChat) => {
       if (existingChat) {
-        await createStreamId({ streamId, chatId: id });
+        await createStreamIdWithMessage({ streamId, chatId: id, userMessage });
         return true;
       }
       return false;
@@ -708,6 +718,7 @@ function initializeChatAndChecks({
             visibility: selectedVisibilityType,
             streamId,
             projectId,
+            firstMessage: userMessage,
           });
           return { isNewChat: true, titlePromise };
         } else {
@@ -761,6 +772,7 @@ export async function POST(req: Request) {
     autoRouterConfig,
     projectId: requestProjectId,
     councilModels,
+    shouldHydrateFromDatabase: clientRequestedDatabaseHydration,
   } = await req.json();
   // May still be "auto" from older clients; resolved against the final model later.
   const requestedReasoningEffort = normalizeReasoningEffortPreference(rawReasoningEffort);
@@ -792,16 +804,6 @@ export async function POST(req: Request) {
   let model = requestedModel.trim();
   let autoRouteName: string | undefined;
 
-  console.log('🔍 Search API:', {
-    model,
-    requestedModel,
-    group,
-    latitude,
-    longitude,
-    isAutoRouted,
-    autoRouterEnabled,
-  });
-
   // Start all independent operations in parallel immediately
   opStart = Date.now();
   // Resolve identity regardless of AUTH_DISABLED so signed-in chats persist per
@@ -812,47 +814,43 @@ export async function POST(req: Request) {
   const chatQueryPromise = isTemporaryChat
     ? Promise.resolve(null)
     : lightweightUserPromise.then((user) => (user ? getChatByIdForValidation({ id }) : null));
-  const persistedMessagesPromise =
-    isTemporaryChat || incomingMessages.length > 1
-      ? Promise.resolve<ChatMessage[]>([])
-      : lightweightUserPromise.then((user) => (user ? getMessagesByChatId({ id }) : []));
-  // Resolve which project this chat belongs to (ownership-checked). File loading
-  // is deferred so chat creation + auto-title are not blocked by project files.
-  const ownedProjectPromise: Promise<{
-    id: string;
-    name: string;
-    description: string | null;
-    instructions: string | null;
-  } | null> = isTemporaryChat
+  // A one-message request is the legacy/API-client shape. The web client also
+  // requests canonical history whenever its paginated or capped payload is incomplete.
+  const shouldHydrateFromDatabase =
+    !isTemporaryChat && (incomingMessages.length === 1 || clientRequestedDatabaseHydration === true);
+  const persistedMessagesPromise = shouldHydrateFromDatabase
+    ? lightweightUserPromise.then((user) => (user ? getMessagesByChatId({ id }) : []))
+    : Promise.resolve<ChatMessage[]>([]);
+  const dbProviderKeysPromise = lightweightUserPromise.then((user) =>
+    user ? getUserProviderKeys(user.userId).catch(() => ({}) as ProviderApiKeys) : ({} as ProviderApiKeys),
+  );
+  const requestedProjectId =
+    typeof requestProjectId === 'string' && requestProjectId.trim() ? requestProjectId.trim() : null;
+  // Existing chat pages send their known project id, allowing this ownership-
+  // checked join to overlap the chat lookup instead of waiting chat → project → files.
+  const optimisticProjectContextPromise =
+    !isTemporaryChat && requestedProjectId
+      ? lightweightUserPromise.then((user) =>
+          user ? getProjectContext({ id: requestedProjectId, userId: user.userId }).catch(() => null) : null,
+        )
+      : Promise.resolve(null);
+  const projectContextPromise = isTemporaryChat
     ? Promise.resolve(null)
     : (async () => {
-        const user = await lightweightUserPromise;
+        const [user, existingChat, optimisticContext] = await Promise.all([
+          lightweightUserPromise,
+          chatQueryPromise.catch(() => null),
+          optimisticProjectContextPromise,
+        ]);
         if (!user) return null;
-        const existingChat = await chatQueryPromise.catch(() => null);
-        const effectiveProjectId: string | null =
-          existingChat?.projectId ??
-          (typeof requestProjectId === 'string' && requestProjectId.trim() ? requestProjectId.trim() : null);
+
+        const effectiveProjectId = existingChat?.projectId ?? requestedProjectId;
         if (!effectiveProjectId) return null;
-        const project = await getProjectById({ id: effectiveProjectId, userId: user.userId }).catch(() => null);
-        if (!project) return null;
-        return {
-          id: project.id,
-          name: project.name,
-          description: project.description,
-          instructions: project.instructions,
-        };
+        if (optimisticContext?.project.id === effectiveProjectId) return optimisticContext;
+        return getProjectContext({ id: effectiveProjectId, userId: user.userId }).catch(() => null);
       })();
-  // Only a project the user actually owns may be attached to a new chat.
-  const verifiedProjectIdPromise = ownedProjectPromise.then((project) => project?.id ?? null);
-  // Project context for model instructions/tools: project meta + files.
-  const projectContextPromise: Promise<{
-    project: { id: string; name: string; description: string | null; instructions: string | null };
-    files: Array<{ fileName: string; url: string; mediaType: string | null }>;
-  } | null> = ownedProjectPromise.then(async (project) => {
-    if (!project) return null;
-    const files = await getProjectFiles({ projectId: project.id }).catch(() => []);
-    return { project, files };
-  });
+  // Only a project the user owns may be attached to a new chat.
+  const verifiedProjectIdPromise = projectContextPromise.then((context) => context?.project.id ?? null);
   const isDev = process.env.NODE_ENV === 'development';
   const rateLimitPromise = lightweightUserPromise.then((user) => {
     if (user || isDev) return null;
@@ -870,9 +868,7 @@ export async function POST(req: Request) {
   // from the DB are authoritative; any header keys are a fallback (anonymous /
   // transition). Base URLs come from the (non-secret) header preference.
   opStart = Date.now();
-  const dbProviderKeys = lightweightUser
-    ? await getUserProviderKeys(lightweightUser.userId).catch(() => ({}) as ProviderApiKeys)
-    : ({} as ProviderApiKeys);
+  const dbProviderKeys = await dbProviderKeysPromise;
   const userProviderKeys: UserProviderKeys = {};
   for (const id of USER_PROVIDER_KEY_IDS) {
     const value = dbProviderKeys[id] ?? headerProviderKeys?.[id];
@@ -961,6 +957,20 @@ export async function POST(req: Request) {
     : Promise.resolve(null);
   recordTiming('start_parallel_config_and_user_promises', opStart);
 
+  const userMessageToPersist: DbMessage = {
+    chatId: id,
+    id: requestLastUserMessage.id,
+    role: 'user',
+    parts: requestLastUserMessage.parts,
+    attachments: [],
+    createdAt: new Date(),
+    model,
+    inputTokens: 0,
+    outputTokens: 0,
+    totalTokens: 0,
+    completionTime: 0,
+  };
+
   // Initialize chat and perform critical checks (chatQueryPromise already started)
   opStart = Date.now();
   const { criticalChecksPromise, chatInitializationPromise } = initializeChatAndChecks({
@@ -976,6 +986,7 @@ export async function POST(req: Request) {
     isTemporaryChat: Boolean(isTemporaryChat),
     enableDetailedTiming: shouldLogTimings,
     projectIdPromise: verifiedProjectIdPromise,
+    userMessage: userMessageToPersist,
   });
   recordTiming('initialize_chat_and_checks', opStart);
 
@@ -1043,39 +1054,19 @@ export async function POST(req: Request) {
     },
   }));
   const hydratedMessages =
-    !isTemporaryChat && normalizedPersistedMessages.length > 0 && incomingMessages.length === 1
+    shouldHydrateFromDatabase && normalizedPersistedMessages.length > 0
       ? [...normalizedPersistedMessages, ...newIncomingMessages]
       : incomingMessages;
 
-  // Save user message (chat is guaranteed to exist now) - await synchronously (no background)
-  if (lightweightUser && !isTemporaryChat && newIncomingMessages.length > 0) {
-    const latestIncomingUserMessage = [...newIncomingMessages].reverse().find((message) => message.role === 'user');
-
-    if (latestIncomingUserMessage) {
-      opStart = Date.now();
-      await saveMessages({
-        messages: [
-          {
-            chatId: id,
-            id: latestIncomingUserMessage.id,
-            role: 'user',
-            parts: latestIncomingUserMessage.parts,
-            attachments: [],
-            createdAt: new Date(),
-            model: model,
-            inputTokens: 0,
-            outputTokens: 0,
-            totalTokens: 0,
-            completionTime: 0,
-          },
-        ],
-      });
-      recordTiming('save_user_message', opStart);
-    }
-  }
-
   const setupTimeMs = Date.now() - requestStartTime;
   if (shouldLogTimings) {
+    console.log('🧠 Chat history hydration:', {
+      incoming: incomingMessages.length,
+      persisted: normalizedPersistedMessages.length,
+      hydrated: hydratedMessages.length,
+      clientRequestedDatabaseHydration: clientRequestedDatabaseHydration === true,
+      shouldHydrateFromDatabase,
+    });
     console.log('⏱ Pre-stream operation timings (ms):', preStreamTimings);
     console.log(`🚀 Time to streamText: ${(setupTimeMs / 1000).toFixed(2)}s`);
   }
@@ -1089,9 +1080,6 @@ export async function POST(req: Request) {
 
   const prunedMessages = shouldPrune
     ? await (async () => {
-        console.log(
-          `🔧 Pruning messages: ${userMessageCount} user messages (${hydratedMessages.length} total messages)`,
-        );
         const pruned = pruneMessages({
           reasoning: 'all',
           messages: await convertToModelMessages(hydratedMessages, {
@@ -1099,7 +1087,6 @@ export async function POST(req: Request) {
           }),
           toolCalls: 'before-last-5-messages',
         });
-        console.log(`✂️ Pruned to ${pruned.length} messages`);
         return pruned;
       })()
     : await convertToModelMessages(hydratedMessages, {
@@ -1505,10 +1492,7 @@ export async function POST(req: Request) {
       }
 
       // Always resolve to an explicit, model-valid level (no "auto" pass-through).
-      const reasoningEffort: SharedReasoningEffortPreference = resolveReasoningEffort(
-        model,
-        requestedReasoningEffort,
-      );
+      const reasoningEffort: SharedReasoningEffortPreference = resolveReasoningEffort(model, requestedReasoningEffort);
       const openAIReasoningEffort = toOpenAIReasoningEffortForModel(model, reasoningEffort);
       const normalizedModel = normalizeModelId(model);
       const modelProvider = getModelProvider(model);
@@ -1562,8 +1546,7 @@ export async function POST(req: Request) {
         model === 'scira-mistral-small-think' ||
         normalizedModel.startsWith('mistral-small-latest') ||
         normalizedModel.startsWith('mistral-medium-3-5');
-      const threeLevelReasoningEffort =
-        reasoningEffort !== 'off' ? toThreeLevelReasoningEffort(reasoningEffort) : null;
+      const threeLevelReasoningEffort = reasoningEffort !== 'off' ? toThreeLevelReasoningEffort(reasoningEffort) : null;
       const anthropicReasoningEffort =
         reasoningEffort !== 'off' ? toAnthropicEffortForModel(model, reasoningEffort) : null;
       const isXaiMultiAgentReasoningModel =
@@ -2098,12 +2081,6 @@ export async function POST(req: Request) {
             return null;
           }
 
-          console.log('Fixing tool call================================');
-          console.log('toolCall', toolCall);
-          console.log('tools', tools);
-          console.log('parameterSchema', inputSchema);
-          console.log('error', error);
-
           const tool = tools[toolCall.toolName as keyof typeof tools];
 
           if (!tool) {
@@ -2129,14 +2106,7 @@ export async function POST(req: Request) {
             ].join('\n'),
           });
 
-          console.log('repairedArgs', repairedArgs);
-
           return { ...toolCall, args: JSON.stringify(repairedArgs) };
-        },
-        onChunk(event) {
-          if (event.chunk.type === 'tool-call') {
-            console.log('Called Tool: ', event.chunk.toolName);
-          }
         },
         onStepFinish(event) {
           const processingTime = (Date.now() - streamStartTime) / 1000;
@@ -2151,7 +2121,9 @@ export async function POST(req: Request) {
           // console.log('Finish event: ', event);
           const processingTime = (Date.now() - streamStartTime) / 1000;
           setUsageMetadataFromUsage(event.totalUsage, processingTime);
-          console.log(`✅ Request completed: ${processingTime.toFixed(2)}s (${event.finishReason})`);
+          if (shouldLogTimings) {
+            console.log(`✅ Request completed: ${processingTime.toFixed(2)}s (${event.finishReason})`);
+          }
 
           try {
             if (lightweightUser?.userId && event.finishReason === 'stop') {
@@ -2228,7 +2200,6 @@ export async function POST(req: Request) {
           };
 
           if (part.type === 'finish') {
-            console.log('Finish part: ', part);
             const processingTime = (Date.now() - streamStartTime) / 1000;
             return {
               ...baseMetadata,
@@ -2250,7 +2221,7 @@ export async function POST(req: Request) {
       );
     },
     onError(error) {
-      console.log('Error: ', error);
+      console.error('Search stream error:', error);
       if (error instanceof Error && error.message.includes('Rate Limit')) {
         return 'Oops, you have reached the rate limit! Please try again later.';
       }
@@ -2267,20 +2238,12 @@ export async function POST(req: Request) {
       const newMessages = streamedMessages.filter((message: ChatMessage) => !initialMessageIds.has(message.id));
 
       if (newMessages.length === 0) {
-        console.log('No new messages to persist for chat', id);
         return;
       }
 
-      // Persist assistant output only for the latest stream on this chat.
-      // If a newer request started while this one was running, this prevents
-      // stale onFinish writes from older streams from being inserted out of order.
-      const latestStreamId = await getLatestStreamIdByChatId({ chatId: id });
-      if (latestStreamId !== streamId) {
-        console.log('Skipping stale stream message persistence', {
-          chatId: id,
-          streamId,
-          latestStreamId,
-        });
+      // Read both race-condition guards in one database round-trip.
+      const latestState = await getLatestStreamAndUserMessageIds({ chatId: id });
+      if (latestState.streamId !== streamId) {
         return;
       }
 
@@ -2288,14 +2251,7 @@ export async function POST(req: Request) {
       // This blocks older in-flight generations from writing a different assistant
       // response after the user has already sent/edited/regenerated a newer turn.
       if (requestLastUserMessageId) {
-        const latestUserMessageId = await getLatestUserMessageIdByChatId({ chatId: id });
-        if (latestUserMessageId !== requestLastUserMessageId) {
-          console.log('Skipping stale turn message persistence', {
-            chatId: id,
-            streamId,
-            requestLastUserMessageId,
-            latestUserMessageId,
-          });
+        if (latestState.userMessageId !== requestLastUserMessageId) {
           return;
         }
       }
@@ -2317,7 +2273,6 @@ export async function POST(req: Request) {
         : newMessages;
 
       if (isAborted && messagesToPersist.length === 0) {
-        console.log('Stream aborted with no persistable assistant output', { chatId: id, streamId });
         return;
       }
 

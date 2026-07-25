@@ -271,7 +271,6 @@ export { EnhancedErrorDisplay };
 interface MessageProps {
   message: ChatMessage;
   index: number;
-  lastUserMessageIndex: number;
   renderPart: (
     part: ChatMessage['parts'][number],
     messageIndex: number,
@@ -280,7 +279,6 @@ interface MessageProps {
     message: ChatMessage,
   ) => React.ReactNode;
   status: UseChatHelpers<ChatMessage>['status'];
-  messages: ChatMessage[];
   setMessages: UseChatHelpers<ChatMessage>['setMessages'];
   sendMessage: UseChatHelpers<ChatMessage>['sendMessage'];
   regenerate: UseChatHelpers<ChatMessage>['regenerate'];
@@ -305,7 +303,6 @@ interface MessageEditorProps {
   setMode: (mode: 'view' | 'edit') => void;
   setMessages: UseChatHelpers<ChatMessage>['setMessages'];
   regenerate: UseChatHelpers<ChatMessage>['regenerate'];
-  messages: ChatMessage[];
   setSuggestedQuestions: (questions: string[]) => void;
   user?: ComprehensiveUserData | null;
 }
@@ -367,7 +364,6 @@ const MessageEditor: React.FC<MessageEditorProps> = ({
   setMode,
   setMessages,
   regenerate,
-  messages,
   setSuggestedQuestions,
   user,
 }) => {
@@ -833,13 +829,11 @@ const MessageEditor: React.FC<MessageEditorProps> = ({
 // Max height for collapsed user messages (in pixels)
 const USER_MESSAGE_MAX_HEIGHT = 125;
 
-export const Message: React.FC<MessageProps> = ({
+const MessageComponent: React.FC<MessageProps> = ({
   message,
   index,
-  lastUserMessageIndex,
   renderPart,
   status,
-  messages,
   setMessages,
   sendMessage,
   setSuggestedQuestions,
@@ -942,7 +936,6 @@ export const Message: React.FC<MessageProps> = ({
                 setMode={setMode}
                 setMessages={setMessages}
                 regenerate={regenerate}
-                messages={messages}
                 setSuggestedQuestions={setSuggestedQuestions}
                 user={user}
               />
@@ -1041,7 +1034,6 @@ export const Message: React.FC<MessageProps> = ({
     return (
       <div className={cn(shouldReduceHeight ? '' : 'min-h-[calc(100vh-18rem)]', '')}>
         {message.parts?.map((part: ChatMessage['parts'][number], partIndex: number) => {
-          console.log(`🔧 Rendering part ${partIndex}:`, { type: part.type, hasText: part.type === 'text' });
           const key = `${message.id || index}-part-${partIndex}-${part.type}`;
           return (
             <div key={key}>
@@ -1130,7 +1122,25 @@ export const Message: React.FC<MessageProps> = ({
   return null;
 };
 
-// Add display name for better debugging
+function areMessagePropsEqual(previous: MessageProps, next: MessageProps): boolean {
+  return (
+    previous.message === next.message &&
+    previous.index === next.index &&
+    previous.renderPart === next.renderPart &&
+    previous.status === next.status &&
+    previous.suggestedQuestions === next.suggestedQuestions &&
+    previous.user === next.user &&
+    previous.selectedVisibilityType === next.selectedVisibilityType &&
+    previous.isLastMessage === next.isLastMessage &&
+    previous.error === next.error &&
+    previous.isMissingAssistantResponse === next.isMissingAssistantResponse &&
+    previous.isOwner === next.isOwner &&
+    previous.shouldReduceHeight === next.shouldReduceHeight &&
+    previous.attachmentsRenderer === next.attachmentsRenderer
+  );
+}
+
+export const Message = React.memo(MessageComponent, areMessagePropsEqual);
 Message.displayName = 'Message';
 
 // Editable attachments badge component for edit mode
@@ -1541,10 +1551,6 @@ export const AttachmentsBadge = ({ attachments }: { attachments: Attachment[] })
       contentType.startsWith('image/') || contentType === 'application/pdf' || documentMimeTypes.includes(contentType)
     );
   });
-
-  React.useEffect(() => {
-    console.log('fileAttachments', fileAttachments);
-  }, [fileAttachments]);
 
   if (fileAttachments.length === 0) return null;
 

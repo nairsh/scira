@@ -8,7 +8,13 @@ import { auth } from './auth';
 import { headers } from 'next/headers';
 import { getCustomInstructionsByUserId, getUserPreferencesByUserId } from './db/queries';
 import type { CustomInstructions, UserPreferences } from './db/schema';
-import { getDodoProStatus, setDodoProStatus, sessionCache, createSessionKey } from './performance-cache';
+import {
+  getDodoProStatus,
+  setDodoProStatus,
+  sessionCache,
+  createSessionKey,
+  extractSessionToken,
+} from './performance-cache';
 import { AUTH_DISABLED } from '@/ai/models';
 
 // Reverse mapping: userId → Set of session tokens, so we can invalidate all sessions when user data changes
@@ -16,6 +22,32 @@ const userSessionTokens = new Map<string, Set<string>>();
 
 function createLightweightAuthSessionKey(token: string): string {
   return `lightweight-auth:${token}`;
+}
+
+interface CachedLightweightAuthSession {
+  data: LightweightUserAuth;
+  expiresAt: number;
+}
+
+function setCachedLightweightAuthForSession(
+  userId: string,
+  sessionToken: string | null,
+  sessionExpiresAt: Date | string,
+  data: LightweightUserAuth,
+): void {
+  setCachedLightweightAuth(userId, data);
+  if (!sessionToken) return;
+
+  const expiresAt = new Date(sessionExpiresAt).getTime();
+  if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) return;
+
+  sessionCache.set(createLightweightAuthSessionKey(sessionToken), {
+    data,
+    expiresAt,
+  } satisfies CachedLightweightAuthSession);
+  const tokens = userSessionTokens.get(userId) ?? new Set<string>();
+  tokens.add(sessionToken);
+  userSessionTokens.set(userId, tokens);
 }
 
 export function invalidateSessionCacheForUser(userId: string): void {
@@ -45,13 +77,7 @@ import { getBetterAllOptions } from '@/lib/better-all';
 // Status type literals
 export type DodoSubscriptionStatus = 'active' | 'on_hold' | 'cancelled' | 'expired' | 'failed';
 export type PolarSubscriptionStatus =
-  | 'active'
-  | 'canceled'
-  | 'incomplete'
-  | 'incomplete_expired'
-  | 'past_due'
-  | 'trialing'
-  | 'unpaid';
+  'active' | 'canceled' | 'incomplete' | 'incomplete_expired' | 'past_due' | 'trialing' | 'unpaid';
 export type ProSource = 'polar' | 'dodo' | 'none';
 export type PlanTier = 'free' | 'pro' | 'max';
 export type SubscriptionStatus = 'active' | 'canceled' | 'expired' | 'none';
@@ -326,6 +352,18 @@ export function clearUserPreferencesCache(userId?: string): void {
 export const getLightweightUserAuth = cache(async (): Promise<LightweightUserAuth | null> => {
   try {
     const reqHeaders = await headers();
+    const sessionToken = extractSessionToken(reqHeaders);
+    if (sessionToken) {
+      const cachedSessionAuth = sessionCache.get(
+        createLightweightAuthSessionKey(sessionToken),
+      ) as CachedLightweightAuthSession | null;
+      if (cachedSessionAuth) {
+        if (cachedSessionAuth.expiresAt > Date.now()) {
+          return cachedSessionAuth.data;
+        }
+        invalidateSessionCacheForToken(sessionToken);
+      }
+    }
 
     const session = await auth.api.getSession({
       headers: reqHeaders,
@@ -344,13 +382,14 @@ export const getLightweightUserAuth = cache(async (): Promise<LightweightUserAut
         isProUser: true,
         isMaxUser: true,
       };
-      setCachedLightweightAuth(userId, lightweightData);
+      setCachedLightweightAuthForSession(userId, sessionToken, session.session.expiresAt, lightweightData);
       return lightweightData;
     }
 
     // Check lightweight cache first
     const cached = getCachedLightweightAuth(userId);
     if (cached) {
+      setCachedLightweightAuthForSession(userId, sessionToken, session.session.expiresAt, cached);
       return cached;
     }
 
@@ -363,7 +402,7 @@ export const getLightweightUserAuth = cache(async (): Promise<LightweightUserAut
         isProUser: fullCached.isProUser,
         isMaxUser: fullCached.isMaxUser,
       };
-      setCachedLightweightAuth(userId, lightweightData);
+      setCachedLightweightAuthForSession(userId, sessionToken, session.session.expiresAt, lightweightData);
       return lightweightData;
     }
 
@@ -466,7 +505,7 @@ export const getLightweightUserAuth = cache(async (): Promise<LightweightUserAut
     };
 
     // Cache by userId (for cross-request reuse)
-    setCachedLightweightAuth(userId, lightweightData);
+    setCachedLightweightAuthForSession(userId, sessionToken, session.session.expiresAt, lightweightData);
 
     return lightweightData;
   } catch (error) {

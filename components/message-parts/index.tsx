@@ -14,12 +14,7 @@ import { HugeiconsIcon } from '@/components/ui/hugeicons';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Drawer, DrawerContent, DrawerHeader, DrawerTitle, DrawerTrigger } from '@/components/ui/drawer';
 import { CpuIcon, SplitIcon } from '@hugeicons/core-free-icons';
-import {
-  ChatMessage,
-  DataQueryCompletionPart,
-  DataBuildSearchPart,
-  DataCouncilPart,
-} from '@/lib/types';
+import { ChatMessage, DataQueryCompletionPart, DataBuildSearchPart, DataCouncilPart } from '@/lib/types';
 import { Council } from '@/components/council';
 import {
   BoxExecResult,
@@ -62,11 +57,7 @@ import type {
   MessagePartRendererProps,
   McpTimelineEntry,
 } from '@/components/message-parts/types';
-import {
-  isToolPartType,
-  isSourcePartType,
-  isXaiMultiAgentToolPart,
-} from '@/components/message-parts/utils';
+import { isToolPartType, isSourcePartType, isXaiMultiAgentToolPart } from '@/components/message-parts/utils';
 import { IconArrowInbox, CopyIcon, TryAgainIcon } from '@/components/message-parts/icons';
 import { InteractiveChart, CryptoChart } from '@/components/message-parts/dynamic-imports';
 import { DynamicToolInvocationCard } from '@/components/message-parts/dynamic-tool-card';
@@ -103,14 +94,7 @@ import {
   User2,
   Info,
 } from 'lucide-react';
-import {
-  ArrowLeftIcon,
-  ArrowRightIcon,
-  SigmaIcon,
-  FilePdf,
-  FileDoc,
-  FileMd,
-} from '@phosphor-icons/react';
+import { ArrowLeftIcon, ArrowRightIcon, SigmaIcon, FilePdf, FileDoc, FileMd } from '@phosphor-icons/react';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { getModelConfig, getModelProvider } from '@/ai/models';
@@ -130,7 +114,7 @@ import { SpotifySearchResults } from '@/components/spotify-search-results';
 import { ConnectorsSearchResults } from '@/components/connectors-search-results';
 import { CodeInterpreterView } from '@/components/tool-invocation-list-view';
 import FileQuerySearch from '@/components/file-query-search';
-import { useDataStream } from '../data-stream-provider';
+import { usePendingElicitations } from '../data-stream-provider';
 
 const sourceDialogTriggerClassName =
   'h-8 rounded-full border border-border/60 bg-background/70 px-2.5 text-xs font-medium text-foreground shadow-none backdrop-blur-sm transition-colors hover:bg-accent/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30 supports-[backdrop-filter]:bg-background/50';
@@ -140,7 +124,6 @@ const sourceCardClassName =
 
 const sourcePanelBodyClassName = 'overflow-y-auto pb-1';
 const sourcePanelListClassName = 'grid gap-2.5';
-
 
 export const MessagePartRenderer = memo<MessagePartRendererProps>(
   ({
@@ -165,7 +148,7 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
     onHighlight,
     annotations,
   }) => {
-    const { dataStream } = useDataStream();
+    const pendingElicitations = usePendingElicitations();
     const [isRegenerating, setIsRegenerating] = useState(false);
     const [isBranchingOut, setIsBranchingOut] = useState(false);
     const [inlineElicitationVersion, setInlineElicitationVersion] = useState(0);
@@ -174,8 +157,8 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
     const queryClient = useQueryClient();
     const isMobile = useIsMobile();
     const inlineElicitations = useMemo(
-      () => getPendingInlineElicitations(dataStream ?? [], ignoredInlineElicitationIdsRef.current),
-      [dataStream, inlineElicitationVersion],
+      () => getPendingInlineElicitations(pendingElicitations, ignoredInlineElicitationIdsRef.current),
+      [pendingElicitations, inlineElicitationVersion],
     );
     const meta = message?.metadata;
     const modelConfig = meta?.model ? getModelConfig(meta.model) : null;
@@ -578,9 +561,7 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
       // While the last text part is actively streaming, softly fade its bottom edge so
       // newly-arriving lines rise into view instead of snapping in.
       const isStreamingReveal =
-        (status === 'streaming' || status === 'submitted') &&
-        isLastAssistantMessage &&
-        partIndex === lastTextIndex;
+        (status === 'streaming' || status === 'submitted') && isLastAssistantMessage && partIndex === lastTextIndex;
 
       return (
         <div key={`${messageIndex}-${partIndex}-text`} className="mt-2">
@@ -1229,8 +1210,7 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
       const run = parts.slice(partIndex, runEnd + 1);
       const hasFollowingContent = parts.some(
         (p, i) =>
-          i > runEnd &&
-          ((p.type === 'text' && ((p as any).text ?? '').trim().length > 0) || isToolPartType(p.type)),
+          i > runEnd && ((p.type === 'text' && ((p as any).text ?? '').trim().length > 0) || isToolPartType(p.type)),
       );
       const isStreamingNow = status === 'streaming' || status === 'submitted';
 
@@ -2049,13 +2029,6 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
       }
     }
 
-    // Log unhandled part types for debugging
-    console.log(
-      'Unhandled part type:',
-      typeof part === 'object' && part !== null && 'type' in part ? part.type : 'unknown',
-      part,
-    );
-
     return null;
   },
   (prevProps: MessagePartRendererProps, nextProps: MessagePartRendererProps) => {
@@ -2072,11 +2045,6 @@ export const MessagePartRenderer = memo<MessagePartRendererProps>(
       prevProps.selectedVisibilityType === nextProps.selectedVisibilityType &&
       prevProps.chatId === nextProps.chatId &&
       isEqual(prevProps.annotations, nextProps.annotations);
-
-    // Debug logging (can be removed in production)
-    if (!areEqual) {
-      console.log('MessagePartRenderer re-rendering');
-    }
 
     return areEqual;
   },

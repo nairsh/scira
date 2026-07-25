@@ -7,8 +7,8 @@ import { cn } from '@/lib/utils';
 import { sileo } from 'sileo';
 import { Switch } from '@/components/ui/switch';
 import { Input } from '@/components/ui/input';
-import { ReasoningUIPart, DataUIPart } from 'ai';
-import type { ChatMessage, CustomUIDataTypes } from '@/lib/types';
+import { ReasoningUIPart } from 'ai';
+import type { ChatMessage } from '@/lib/types';
 import type { UseChatHelpers } from '@ai-sdk/react';
 
 export type McpTimelineEntry =
@@ -80,28 +80,15 @@ export function buildInlineElicitationContent(
 }
 
 export function getPendingInlineElicitations(
-  dataStream: DataUIPart<CustomUIDataTypes>[],
+  pendingElicitations: InlineElicitationData[],
   ignoredIds: Set<string>,
 ): InlineElicitationData[] {
-  const doneIds = new Set<string>();
   const seenIds = new Set<string>();
   const pending: InlineElicitationData[] = [];
 
-  // First pass: collect all done IDs
-  for (const part of dataStream) {
-    if (part?.type === 'data-mcp_elicitation_done') {
-      const doneId = part.data?.elicitationId;
-      if (doneId) doneIds.add(doneId);
-    }
-  }
-
-  // Second pass: collect unique pending elicitations in order
-  for (const part of dataStream) {
-    if (part?.type !== 'data-mcp_elicitation') continue;
-    const elicitation = part.data as InlineElicitationData;
+  for (const elicitation of pendingElicitations) {
     if (!elicitation?.elicitationId) continue;
     if (ignoredIds.has(elicitation.elicitationId)) continue;
-    if (doneIds.has(elicitation.elicitationId)) continue;
     if (seenIds.has(elicitation.elicitationId)) continue;
     seenIds.add(elicitation.elicitationId);
     pending.push(elicitation);
@@ -303,4 +290,3 @@ export function McpInlineElicitationCard({
     </div>
   );
 }
-

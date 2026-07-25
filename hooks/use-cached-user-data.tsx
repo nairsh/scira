@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useUserData } from '@/hooks/use-user-data';
 import { useLocalStorage } from '@/hooks/use-local-storage';
 import { useSession } from '@/lib/auth-client';
@@ -8,6 +8,7 @@ import { type ComprehensiveUserData } from '@/lib/user-data';
 import { AUTH_DISABLED, shouldBypassRateLimits } from '@/ai/models';
 
 export function useCachedUserData() {
+  const [hasMounted, setHasMounted] = useState(false);
   const { data: session, isPending: isSessionPending } = useSession();
 
   // Get fresh data from the existing hook
@@ -15,6 +16,10 @@ export function useCachedUserData() {
 
   // Cache user data in localStorage
   const [cachedUser, setCachedUser] = useLocalStorage<ComprehensiveUserData | null>('scira-user-data', null);
+
+  useEffect(() => {
+    setHasMounted(true);
+  }, []);
 
   // Only write to cache when we have a session; prevents re-caching after sign out (React Query may still hold stale data)
   useEffect(() => {
@@ -34,11 +39,7 @@ export function useCachedUserData() {
   // data during initial load (before React Query has returned any data).
   // When signed out (session known to be null), never expose cached data.
   const user =
-    !isSessionPending && !session
-      ? null
-      : freshUser !== undefined
-        ? freshUser
-        : cachedUser;
+    !isSessionPending && !session ? null : freshUser !== undefined ? freshUser : hasMounted ? cachedUser : null;
 
   // Show loading only if we have no cached data and fresh data is loading
   const isLoading = !cachedUser && isFreshLoading;
@@ -94,23 +95,23 @@ export function useCachedUserData() {
     // Legacy compatibility helpers
     subscriptionData: user?.polarSubscription
       ? {
-        hasSubscription: true,
-        subscription: user.polarSubscription,
-      }
+          hasSubscription: true,
+          subscription: user.polarSubscription,
+        }
       : { hasSubscription: false },
 
     // Map dodoSubscription to legacy dodoProStatus structure for settings dialog
     dodoProStatus: user?.dodoSubscription
       ? {
-        isProUser: AUTH_DISABLED ? true : proSource === 'dodo' && isProUser,
-        hasSubscriptions: user.dodoSubscription.hasSubscriptions,
-        expiresAt: user.dodoSubscription.expiresAt,
-        mostRecentSubscription: user.dodoSubscription.mostRecentSubscription,
-        daysUntilExpiration: user.dodoSubscription.daysUntilExpiration,
-        isExpired: user.dodoSubscription.isExpired,
-        isExpiringSoon: user.dodoSubscription.isExpiringSoon,
-        source: proSource,
-      }
+          isProUser: AUTH_DISABLED ? true : proSource === 'dodo' && isProUser,
+          hasSubscriptions: user.dodoSubscription.hasSubscriptions,
+          expiresAt: user.dodoSubscription.expiresAt,
+          mostRecentSubscription: user.dodoSubscription.mostRecentSubscription,
+          daysUntilExpiration: user.dodoSubscription.daysUntilExpiration,
+          isExpired: user.dodoSubscription.isExpired,
+          isExpiringSoon: user.dodoSubscription.isExpiringSoon,
+          source: proSource,
+        }
       : null,
 
     expiresAt: user?.dodoSubscription?.expiresAt,

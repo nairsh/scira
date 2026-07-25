@@ -1,9 +1,10 @@
 import 'server-only';
 
+import { cache } from 'react';
 import { eq } from 'drizzle-orm';
 import { chat, type User, message, type Message, type Chat } from './schema';
 import { ChatSDKError } from '../errors';
-import { db, maindb } from './index';
+import { maindb } from './index';
 
 interface MessagePage {
   hasMoreMessages: boolean;
@@ -17,7 +18,7 @@ async function getRecentMessagesPage({
   offset = 0,
 }: {
   chatId: string;
-  database: typeof db;
+  database: typeof maindb;
   limit?: number;
   offset?: number;
 }): Promise<MessagePage> {
@@ -52,35 +53,22 @@ export async function getChatWithInitialMessages({
   hasMoreMessages: boolean;
 }> {
   try {
-    console.log('🔍 [DB-OPTIMIZED] getChatWithInitialMessages: Starting combined query (db.query.chat)...');
-    const startTime = Date.now();
-
-    const record = await db.query.chat.findFirst({
-      where: eq(chat.id, id),
-    });
-
-    if (!record) {
-      return {
-        chat: null,
-        messages: [],
-        hasMoreMessages: false,
-      };
-    }
-
-    const { messages, hasMoreMessages } = await getRecentMessagesPage({
-      chatId: id,
-      database: db,
-      limit: messageLimit,
-      offset: messageOffset,
-    });
-
-    const queryTime = (Date.now() - startTime) / 1000;
-    console.log(`⏱️  [DB-OPTIMIZED] getChatWithInitialMessages: db.query.chat took ${queryTime.toFixed(2)}s`);
+    const [record, messagePage] = await Promise.all([
+      maindb.query.chat.findFirst({
+        where: eq(chat.id, id),
+      }),
+      getRecentMessagesPage({
+        chatId: id,
+        database: maindb,
+        limit: messageLimit,
+        offset: messageOffset,
+      }),
+    ]);
 
     return {
-      chat: record,
-      messages,
-      hasMoreMessages,
+      chat: record ?? null,
+      messages: record ? messagePage.messages : [],
+      hasMoreMessages: Boolean(record && messagePage.hasMoreMessages),
     };
   } catch (error) {
     console.error('Error in getChatWithInitialMessages:', error);
@@ -88,11 +76,44 @@ export async function getChatWithInitialMessages({
   }
 }
 
-// Optimized query to get chat with user data for ownership checks
+const getChatWithUserAndInitialMessagesCached = cache(
+  async (
+    id: string,
+    messageLimit: number,
+  ): Promise<{
+    chat: Chat | null;
+    user: User | null;
+    messages: Message[];
+    hasMoreMessages: boolean;
+  }> => {
+    const [record, messagePage] = await Promise.all([
+      maindb.query.chat.findFirst({
+        where: eq(chat.id, id),
+      }),
+      getRecentMessagesPage({
+        chatId: id,
+        database: maindb,
+        limit: messageLimit,
+      }),
+    ]);
+
+    return {
+      chat: record ?? null,
+      user: null,
+      messages: record ? messagePage.messages : [],
+      hasMoreMessages: Boolean(record && messagePage.hasMoreMessages),
+    };
+  },
+);
+
+// Fetch the chat and its recent messages in parallel. Primitive cache arguments
+// allow generateMetadata and the page body to share the same request work.
 export async function getChatWithUserAndInitialMessages({
   id,
+  messageLimit = 20,
 }: {
   id: string;
+  messageLimit?: number;
 }): Promise<{
   chat: Chat | null;
   user: User | null;
@@ -100,42 +121,7 @@ export async function getChatWithUserAndInitialMessages({
   hasMoreMessages: boolean;
 }> {
   try {
-    console.log('🔍 [DB-OPTIMIZED] getChatWithUserAndInitialMessages: Starting optimized query (db.query.chat)...');
-    const startTime = Date.now();
-
-    const record = await maindb.query.chat.findFirst({
-      where: eq(chat.id, id),
-    });
-
-    if (!record) {
-      return {
-        chat: null,
-        user: null,
-        messages: [],
-        hasMoreMessages: false,
-      };
-    }
-
-    // The only caller already fetches the current session user separately,
-    // so avoid joining the chat owner row here.
-    const messages = await maindb.query.message.findMany({
-      where: eq(message.chatId, id),
-      orderBy: (fields, { asc: orderAsc }) => [orderAsc(fields.createdAt), orderAsc(fields.id)],
-    });
-
-    const queryTime = (Date.now() - startTime) / 1000;
-    console.log(
-      `⏱️  [DB-OPTIMIZED] getChatWithUserAndInitialMessages: db.query.chat (with user + messages) took ${queryTime.toFixed(
-        2,
-      )}s`,
-    );
-
-    return {
-      chat: record,
-      user: null,
-      messages,
-      hasMoreMessages: false,
-    };
+    return await getChatWithUserAndInitialMessagesCached(id, messageLimit);
   } catch (error) {
     console.error('Error in getChatWithUserAndInitialMessages:', error);
     throw new ChatSDKError('bad_request:database', 'Failed to get chat with user and messages');
@@ -161,11 +147,7 @@ export async function getChatsWithInitialMessages({
       return {};
     }
 
-    console.log('🔍 [DB-OPTIMIZED] getChatsWithInitialMessages: Starting batch query (db.query.chat)...');
-    const startTime = Date.now();
-
-
-    const chatsWithMessages = await db.query.chat.findMany({
+    const chatsWithMessages = await maindb.query.chat.findMany({
       where: (fields, { inArray }) => inArray(fields.id, chatIds),
       with: {
         messages: {
@@ -206,11 +188,6 @@ export async function getChatsWithInitialMessages({
       }
     });
 
-    const queryTime = (Date.now() - startTime) / 1000;
-    console.log(
-      `⏱️  [DB-OPTIMIZED] getChatsWithInitialMessages: db.query.chat batch query took ${queryTime.toFixed(2)}s`,
-    );
-
     return result;
   } catch (error) {
     console.error('Error in getChatsWithInitialMessages:', error);
@@ -225,11 +202,7 @@ export async function getChatVisibilityAndOwnership({ id, userId }: { id: string
   canAccess: boolean;
 }> {
   try {
-    console.log('🔍 [DB-OPTIMIZED] getChatVisibilityAndOwnership: Starting visibility check (db.query.chat)...');
-    const startTime = Date.now();
-
-
-    const record = await db.query.chat.findFirst({
+    const record = await maindb.query.chat.findFirst({
       where: eq(chat.id, id),
       columns: {
         id: true,
@@ -251,11 +224,6 @@ export async function getChatVisibilityAndOwnership({ id, userId }: { id: string
 
     const isOwner = userId ? record.userId === userId : false;
     const canAccess = record.visibility === 'public' || isOwner;
-
-    const queryTime = (Date.now() - startTime) / 1000;
-    console.log(
-      `⏱️  [DB-OPTIMIZED] getChatVisibilityAndOwnership: db.query.chat visibility check took ${queryTime.toFixed(2)}s`,
-    );
 
     return {
       chat: record as unknown as Chat,
@@ -284,7 +252,7 @@ export async function getAdditionalMessages({
   try {
     const { messages, hasMoreMessages } = await getRecentMessagesPage({
       chatId,
-      database: db,
+      database: maindb,
       limit,
       offset,
     });

@@ -2,6 +2,10 @@ import { createClient } from 'redis';
 
 let publisher: ReturnType<typeof createClient> | null = null;
 let subscriber: ReturnType<typeof createClient> | null = null;
+let clientsPromise: Promise<{
+  publisher: ReturnType<typeof createClient>;
+  subscriber: ReturnType<typeof createClient>;
+}> | null = null;
 
 // TCP keepalives + reconnect: without them, a Tailscale/NAT idle timeout
 // silently drops the socket and the client has no way to know — the next
@@ -13,7 +17,11 @@ function makeClient() {
     socket: {
       keepAlive: true,
       keepAliveInitialDelay: 10_000,
-      reconnectStrategy: (retries) => Math.min(retries * 100, 3_000),
+      connectTimeout: 5_000,
+      // Fail a warm-up promptly when Redis is unreachable. A later request can
+      // call connect again; retrying forever here creates log spam and keeps a
+      // broken background socket alive for the lifetime of the process.
+      reconnectStrategy: (retries) => (retries > 3 ? false : Math.min(retries * 100, 1_000)),
     },
   });
   client.on('error', (err) => console.error('[redis] client error:', err.message));
@@ -23,14 +31,24 @@ function makeClient() {
 export async function getResumableStreamClients() {
   if (!process.env.REDIS_URL) return null;
 
-  if (!publisher) {
-    publisher = makeClient();
-    await publisher.connect();
-  }
-  if (!subscriber) {
-    subscriber = makeClient();
-    await subscriber.connect();
+  if (!clientsPromise) {
+    clientsPromise = (async () => {
+      publisher ??= makeClient();
+      subscriber ??= makeClient();
+      await Promise.all([
+        publisher.isOpen ? Promise.resolve() : publisher.connect(),
+        subscriber.isOpen ? Promise.resolve() : subscriber.connect(),
+      ]);
+      return { publisher, subscriber };
+    })().catch((error) => {
+      clientsPromise = null;
+      throw error;
+    });
   }
 
-  return { publisher, subscriber };
+  return clientsPromise;
+}
+
+export async function warmResumableStreamClients(): Promise<void> {
+  await getResumableStreamClients();
 }

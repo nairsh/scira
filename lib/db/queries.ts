@@ -456,15 +456,15 @@ export async function saveMessages({ messages }: { messages: Array<Message> }) {
 
 // Cache message lookups for the duration of the request
 export const getMessagesByChatId = cache(
-  async ({ id, limit = 50, offset = 0 }: { id: string; limit?: number; offset?: number }) => {
+  async ({ id, limit, offset = 0 }: { id: string; limit?: number; offset?: number }) => {
     try {
-      return await maindb
+      const query = maindb
         .select()
         .from(message)
         .where(eq(message.chatId, id))
-        .orderBy(asc(message.createdAt), asc(message.id))
-        .limit(limit)
-        .offset(offset);
+        .orderBy(asc(message.createdAt), asc(message.id));
+
+      return limit === undefined ? await query.offset(offset) : await query.limit(limit).offset(offset);
     } catch (error) {
       throw new ChatSDKError('bad_request:database', 'Failed to get messages by chat id');
     }
@@ -573,6 +573,54 @@ export async function createStreamId({ streamId, chatId }: { streamId: string; c
 }
 
 /**
+ * Persists the stream marker and the current user turn in one database
+ * round-trip. This keeps user-message durability on the pre-stream path
+ * without adding a second remote wait.
+ */
+export async function createStreamIdWithMessage({
+  streamId,
+  chatId,
+  userMessage,
+}: {
+  streamId: string;
+  chatId: string;
+  userMessage: Message;
+}) {
+  const createdAt = userMessage.createdAt.toISOString();
+
+  try {
+    await maindb.execute(
+      sql`WITH inserted_stream AS (
+        INSERT INTO "stream" (id, "chatId", "createdAt")
+        VALUES (${streamId}, ${chatId}, ${createdAt})
+        RETURNING id
+      ),
+      inserted_message AS (
+        INSERT INTO "message" (
+          id, chat_id, role, parts, attachments, created_at, model,
+          input_tokens, output_tokens, total_tokens, completion_time
+        )
+        VALUES (
+          ${userMessage.id}, ${chatId}, ${userMessage.role},
+          ${JSON.stringify(userMessage.parts)}::json, ${JSON.stringify(userMessage.attachments)}::json,
+          ${createdAt}, ${userMessage.model},
+          ${userMessage.inputTokens}, ${userMessage.outputTokens},
+          ${userMessage.totalTokens}, ${userMessage.completionTime}
+        )
+        ON CONFLICT (id) DO NOTHING
+        RETURNING id
+      )
+      UPDATE "chat"
+      SET updated_at = GREATEST(updated_at, ${createdAt})
+      WHERE id = ${chatId}
+        AND EXISTS (SELECT 1 FROM inserted_stream)`,
+    );
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to create stream and persist user message');
+  }
+}
+
+/**
  * Creates a new chat and its first stream ID in a single DB round-trip using a CTE.
  * Saves one RTT compared to two sequential inserts (saveChat then createStreamId).
  */
@@ -583,6 +631,7 @@ export async function saveNewChatWithStream({
   visibility,
   streamId,
   projectId,
+  firstMessage,
 }: {
   chatId: string;
   userId: string;
@@ -590,19 +639,37 @@ export async function saveNewChatWithStream({
   visibility: 'public' | 'private';
   streamId: string;
   projectId?: string | null;
+  firstMessage: Message;
 }) {
   const now = new Date();
+  const nowIso = now.toISOString();
+  const firstMessageCreatedAt = firstMessage.createdAt.toISOString();
   const safeVisibility: 'public' | 'private' = visibility === 'public' ? 'public' : 'private';
   const safeProjectId = projectId ?? null;
   try {
     await maindb.execute(
       sql`WITH new_chat AS (
         INSERT INTO "chat" (id, "userId", title, visibility, created_at, updated_at, project_id)
-        VALUES (${chatId}, ${userId}, ${title}, ${safeVisibility}, ${now}, ${now}, ${safeProjectId})
+        VALUES (${chatId}, ${userId}, ${title}, ${safeVisibility}, ${nowIso}, ${nowIso}, ${safeProjectId})
+        RETURNING id
+      ),
+      new_stream AS (
+        INSERT INTO "stream" (id, "chatId", "createdAt")
+        SELECT ${streamId}, id, ${nowIso} FROM new_chat
         RETURNING id
       )
-      INSERT INTO "stream" (id, "chatId", "createdAt")
-      SELECT ${streamId}, id, ${now} FROM new_chat`,
+      INSERT INTO "message" (
+        id, chat_id, role, parts, attachments, created_at, model,
+        input_tokens, output_tokens, total_tokens, completion_time
+      )
+      SELECT
+        ${firstMessage.id}, id, ${firstMessage.role},
+        ${JSON.stringify(firstMessage.parts)}::json, ${JSON.stringify(firstMessage.attachments)}::json,
+        ${firstMessageCreatedAt}, ${firstMessage.model},
+        ${firstMessage.inputTokens}, ${firstMessage.outputTokens},
+        ${firstMessage.totalTokens}, ${firstMessage.completionTime}
+      FROM new_chat
+      ON CONFLICT (id) DO NOTHING`,
     );
   } catch (error) {
     console.error('[saveNewChatWithStream] DB error:', error);
@@ -616,7 +683,10 @@ export async function saveNewChatWithStream({
       updatedAt: now,
       projectId: safeProjectId,
     });
-    await maindb.insert(stream).values({ id: streamId, chatId, createdAt: now });
+    await Promise.all([
+      maindb.insert(stream).values({ id: streamId, chatId, createdAt: now }),
+      saveMessages({ messages: [firstMessage] }),
+    ]);
   }
 }
 
@@ -671,6 +741,37 @@ export async function getLatestUserMessageIdByChatId({ chatId }: { chatId: strin
     return latestUserMessage?.id ?? null;
   } catch (error) {
     throw new ChatSDKError('bad_request:database', 'Failed to get latest user message id by chat id');
+  }
+}
+
+export async function getLatestStreamAndUserMessageIds({
+  chatId,
+}: {
+  chatId: string;
+}): Promise<{ streamId: string | null; userMessageId: string | null }> {
+  try {
+    const result = await maindb.execute(
+      sql`SELECT
+        (
+          SELECT id FROM "stream"
+          WHERE "chatId" = ${chatId}
+          ORDER BY "createdAt" DESC, id DESC
+          LIMIT 1
+        ) AS "streamId",
+        (
+          SELECT id FROM "message"
+          WHERE chat_id = ${chatId} AND role = 'user'
+          ORDER BY created_at DESC, id DESC
+          LIMIT 1
+        ) AS "userMessageId"`,
+    );
+    const row = result.rows[0] as { streamId?: string | null; userMessageId?: string | null } | undefined;
+    return {
+      streamId: row?.streamId ?? null,
+      userMessageId: row?.userMessageId ?? null,
+    };
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to get stream staleness state');
   }
 }
 
@@ -1213,13 +1314,7 @@ export async function upsertUserPreferences({
   preferences: Partial<{
     'scira-search-provider'?: 'exa' | 'parallel' | 'firecrawl';
     'scira-extreme-search-model'?:
-      | 'scira-ext-1'
-      | 'scira-ext-2'
-      | 'scira-ext-4'
-      | 'scira-ext-5'
-      | 'scira-ext-6'
-      | 'scira-ext-7'
-      | 'scira-ext-8';
+      'scira-ext-1' | 'scira-ext-2' | 'scira-ext-4' | 'scira-ext-5' | 'scira-ext-6' | 'scira-ext-7' | 'scira-ext-8';
     'scira-group-order'?: string[];
     'scira-model-order-global'?: string[];
     'scira-blur-personal-info'?: boolean;
@@ -1924,9 +2019,11 @@ export async function createProject({
   }
 }
 
-export async function getProjectsByUserId({ userId }: { userId: string }): Promise<
-  Array<Project & { chatCount: number; fileCount: number }>
-> {
+export async function getProjectsByUserId({
+  userId,
+}: {
+  userId: string;
+}): Promise<Array<Project & { chatCount: number; fileCount: number }>> {
   try {
     const rows = await maindb
       .select({
@@ -1953,6 +2050,36 @@ export async function getProjectById({ id, userId }: { id: string; userId: strin
     return row ?? null;
   } catch (error) {
     throw new ChatSDKError('bad_request:database', 'Failed to get project');
+  }
+}
+
+export async function getProjectContext({
+  id,
+  userId,
+}: {
+  id: string;
+  userId: string;
+}): Promise<{ project: Project; files: ProjectFile[] } | null> {
+  try {
+    const rows = await maindb
+      .select({
+        project,
+        file: projectFile,
+      })
+      .from(project)
+      .leftJoin(projectFile, eq(projectFile.projectId, project.id))
+      .where(and(eq(project.id, id), eq(project.userId, userId)))
+      .orderBy(desc(projectFile.createdAt));
+
+    const first = rows[0];
+    if (!first) return null;
+
+    return {
+      project: first.project,
+      files: rows.flatMap((row) => (row.file ? [row.file] : [])),
+    };
+  } catch (error) {
+    throw new ChatSDKError('bad_request:database', 'Failed to get project context');
   }
 }
 

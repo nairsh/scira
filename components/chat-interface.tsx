@@ -85,7 +85,7 @@ import { ConnectorProvider } from '@/lib/connectors';
 
 // State management imports
 import { chatReducer, createInitialState } from '@/components/chat-state';
-import { useDataStream } from './data-stream-provider';
+import { useDataStreamActions } from './data-stream-provider';
 import { DefaultChatTransport } from 'ai';
 import { ChatMessage, type CouncilModelChoice } from '@/lib/types';
 import { consumePendingChatMessage } from '@/lib/pending-chat-message';
@@ -97,6 +97,8 @@ interface ChatInterfaceProps {
   initialVisibility?: 'public' | 'private';
   isOwner?: boolean;
   chatTitle?: string;
+  initialProjectId?: string | null;
+  initialHasMoreMessages?: boolean;
 }
 
 interface AutoRouterConfig {
@@ -142,6 +144,8 @@ const ChatInterface = memo(
     initialVisibility = 'private',
     isOwner = true,
     chatTitle,
+    initialProjectId,
+    initialHasMoreMessages = false,
   }: ChatInterfaceProps): React.JSX.Element => {
     const router = useRouter();
     const pathname = usePathname();
@@ -267,7 +271,10 @@ const ChatInterface = memo(
       false,
     );
 
-    const [searchProvider, _] = useLocalStorage<'exa' | 'parallel' | 'firecrawl' | 'tavily'>('scira-search-provider', 'firecrawl');
+    const [searchProvider, _] = useLocalStorage<'exa' | 'parallel' | 'firecrawl' | 'tavily'>(
+      'scira-search-provider',
+      'firecrawl',
+    );
 
     const [extremeSearchModel] = useLocalStorage<
       'scira-ext-1' | 'scira-ext-2' | 'scira-ext-4' | 'scira-ext-5' | 'scira-ext-6' | 'scira-ext-7' | 'scira-ext-8'
@@ -278,6 +285,15 @@ const ChatInterface = memo(
 
     // State for tracking the auto-routed model
     const [autoRoutedModel, setAutoRoutedModel] = useState<{ model: string; route: string } | null>(null);
+    const [hasMoreMessages, setHasMoreMessages] = useState(initialHasMoreMessages);
+    const [isLoadingOlderMessages, setIsLoadingOlderMessages] = useState(false);
+    const hasMoreMessagesRef = useRef(initialHasMoreMessages);
+    hasMoreMessagesRef.current = hasMoreMessages;
+
+    useEffect(() => {
+      setHasMoreMessages(initialHasMoreMessages);
+      setIsLoadingOlderMessages(false);
+    }, [initialChatId, initialHasMoreMessages]);
 
     // Use reducer for complex state management
     const [chatState, dispatch] = useReducer(
@@ -299,8 +315,10 @@ const ChatInterface = memo(
       shouldBypassLimitsForModel,
     } = useUser();
     const isUserMax = user?.isMaxUser === true;
+    const isAuthenticatedRef = useRef(Boolean(user));
+    isAuthenticatedRef.current = Boolean(user);
 
-    const { dataStream, setDataStream } = useDataStream();
+    const { handleDataPart, resetDataStream } = useDataStreamActions();
 
     const upsertRecentChat = useCallback(
       (chatMeta: {
@@ -326,10 +344,8 @@ const ChatInterface = memo(
             updatedAt: chatMeta.updatedAt ?? now,
             isPinned: chatMeta.isPinned ?? previous?.isPinned ?? false,
             visibility: chatMeta.visibility ?? previous?.visibility ?? chatState.selectedVisibilityType,
-            projectId:
-              chatMeta.projectId !== undefined ? chatMeta.projectId : (previous?.projectId ?? null),
-            projectName:
-              chatMeta.projectName !== undefined ? chatMeta.projectName : (previous?.projectName ?? null),
+            projectId: chatMeta.projectId !== undefined ? chatMeta.projectId : (previous?.projectId ?? null),
+            projectName: chatMeta.projectName !== undefined ? chatMeta.projectName : (previous?.projectName ?? null),
           };
 
           if (!existing) {
@@ -586,7 +602,8 @@ const ChatInterface = memo(
       return selectedModel;
     }, [selectedModel, isUserPro, proStatusLoading]);
     const shouldBypassLimits = shouldBypassLimitsForModel(effectiveSelectedModel);
-    const effectiveReasoningModel = selectedModel === 'scira-auto' ? autoRoutedModel?.model ?? selectedModel : effectiveSelectedModel;
+    const effectiveReasoningModel =
+      selectedModel === 'scira-auto' ? (autoRoutedModel?.model ?? selectedModel) : effectiveSelectedModel;
     const effectiveReasoningOptions = useMemo(
       () => getReasoningEffortOptions(effectiveReasoningModel),
       [effectiveReasoningModel],
@@ -662,12 +679,11 @@ const ChatInterface = memo(
     const reasoningEffortRef = useRef(effectiveReasoningEffort);
     // Latch project id for this new chat so rewriting the URL to /search/<id>
     // (which drops ?project=) cannot strip project association mid-request.
-    const projectIdRef = useRef(projectParam);
+    const projectIdRef = useRef(projectParam || initialProjectId || '');
     if (projectParam) {
       projectIdRef.current = projectParam;
     } else if (initialChatId) {
-      // Existing chats resolve project from the server; clear any stale latch.
-      projectIdRef.current = '';
+      projectIdRef.current = initialProjectId || '';
     }
 
     // Update refs whenever state changes - this ensures we always have current values
@@ -703,8 +719,16 @@ const ChatInterface = memo(
       transport: new DefaultChatTransport({
         api: '/api/search',
         prepareSendMessagesRequest({ messages, body }) {
-          const latestUserMessage = [...messages].reverse().find((message) => message.role === 'user');
-          const shouldTrimRequestHistory = Boolean(user && !isTemporaryChatRef.current && latestUserMessage);
+          // The transport can retain its initial callback, so read async auth
+          // state from a ref instead of capturing the first render's null user.
+          const isPersistedChat = isAuthenticatedRef.current && !isTemporaryChatRef.current;
+          // Recent client history is accepted as model context for short,
+          // user-owned chats only; it is never persisted as assistant output.
+          const requestMessages = isPersistedChat ? messages.slice(-50) : messages;
+          // Fetch canonical history when the initial page was truncated or this
+          // payload cap omitted messages the user subsequently loaded.
+          const shouldHydrateFromDatabase =
+            isPersistedChat && (hasMoreMessagesRef.current || requestMessages.length < messages.length);
           // Provider API keys now live server-side (encrypted, per user) and are
           // loaded in the API route — they are no longer sent from the client.
           // Only the non-secret per-provider base-URL preference travels here.
@@ -717,7 +741,8 @@ const ChatInterface = memo(
             ...(Object.keys(providerHeaders).length > 0 ? { headers: providerHeaders } : {}),
             body: {
               id: chatId,
-              messages: shouldTrimRequestHistory && latestUserMessage ? [latestUserMessage] : messages,
+              messages: requestMessages,
+              shouldHydrateFromDatabase,
               model: selectedModelRef.current,
               group: isMultiAgentModeEnabledRef.current ? ('council' as SearchGroupId) : selectedGroupRef.current,
               ...(isMultiAgentModeEnabledRef.current || selectedGroupRef.current === 'council'
@@ -740,7 +765,7 @@ const ChatInterface = memo(
       }),
       experimental_throttle: 40,
       onData: (dataPart) => {
-        console.log('onData<Client>', dataPart);
+        handleDataPart(dataPart);
         // Handle auto-routed model info from server
         if (dataPart.type === 'data-auto_routed_model') {
           const autoRouteData = dataPart.data;
@@ -783,10 +808,8 @@ const ChatInterface = memo(
             });
           }
         }
-        setDataStream((ds) => (ds ? [...ds, dataPart] : []));
       },
       onFinish: async ({ message }) => {
-        console.log('onFinish<Client>', message.parts);
         // Keep post-finish work minimal so the chat settles quickly after streaming.
         if (user) {
           // Refetch chats cache to refresh sidebar (use refetch to bypass staleTime)
@@ -846,6 +869,33 @@ const ChatInterface = memo(
       if (status !== 'streaming') setIsManuallyStopping(false);
     }, [status]);
 
+    const loadOlderMessages = useCallback(async () => {
+      if (!initialChatId || isLoadingOlderMessages || !hasMoreMessages || uiStatus !== 'ready') return;
+
+      setIsLoadingOlderMessages(true);
+      try {
+        const response = await fetch(
+          `/api/chats/${encodeURIComponent(initialChatId)}/messages?offset=${messages.length}&limit=20`,
+        );
+        if (!response.ok) {
+          throw new Error(`Failed to load older messages (${response.status})`);
+        }
+
+        const page = (await response.json()) as { messages: ChatMessage[]; hasMore: boolean };
+        setMessages((current) => {
+          const existingIds = new Set(current.map((message) => message.id));
+          const olderMessages = page.messages.filter((message) => !existingIds.has(message.id));
+          return olderMessages.length > 0 ? [...olderMessages, ...current] : current;
+        });
+        setHasMoreMessages(page.hasMore);
+      } catch (error) {
+        console.error('Failed to load older messages:', error);
+        sileo.error({ title: 'Could not load older messages' });
+      } finally {
+        setIsLoadingOlderMessages(false);
+      }
+    }, [hasMoreMessages, initialChatId, isLoadingOlderMessages, messages.length, setMessages, uiStatus]);
+
     useEffect(() => {
       if (!existingChatId) {
         openChatAutoScrolledRef.current = null;
@@ -871,6 +921,7 @@ const ChatInterface = memo(
         const isUsingAutoRouter = selectedModelRef.current === 'scira-auto';
         // Prevent stale/ghost elicitation UI from previous requests.
         setActiveElicitation(null);
+        resetDataStream();
         // Keep dismissed/opened id sets so historical stream parts can't resurrect.
 
         // Send message immediately to show in UI
@@ -884,30 +935,13 @@ const ChatInterface = memo(
           },
         });
       },
-      [autoRouterConfig, isAutoRouterEnabled, sendMessage],
+      [autoRouterConfig, isAutoRouterEnabled, resetDataStream, sendMessage],
     );
 
-    // Fallback: derive active elicitation from streamed data in case onData batching
-    // causes event handlers to miss/show late.
     useEffect(() => {
-      if (activeElicitation) return;
-      if (!dataStream?.length) return;
-
-      for (let i = dataStream.length - 1; i >= 0; i -= 1) {
-        const part = dataStream[i];
-        if (!part) continue;
-        if (part.type !== 'data-mcp_elicitation') continue;
-        const candidate = part.data as ElicitationData;
-        if (!candidate?.elicitationId) continue;
-        if (dismissedElicitationIdsRef.current.has(candidate.elicitationId)) continue;
-        if (openedElicitationIdsRef.current.has(candidate.elicitationId)) continue;
-        openedElicitationIdsRef.current.add(candidate.elicitationId);
-        setActiveElicitation((current) =>
-          current?.elicitationId === candidate.elicitationId ? current : { ...candidate },
-        );
-        break;
-      }
-    }, [dataStream, activeElicitation]);
+      resetDataStream();
+      setActiveElicitation(null);
+    }, [chatId, resetDataStream]);
 
     const isTemporaryChatLocked = useMemo(() => {
       if (isExistingChat) return true;
@@ -961,26 +995,12 @@ const ChatInterface = memo(
       [setInput],
     );
 
-    // Debug error structure
-    if (error) {
-      console.log('[useChat error]:', error);
-      console.log('[error type]:', typeof error);
-      console.log('[error message]:', error.message);
-      console.log('[error instance]:', error instanceof Error, error instanceof ChatSDKError);
-    }
-
     useAutoResume({
       autoResume: !isManuallyStopping,
       initialMessages: initialMessages || [],
       resumeStream,
       setMessages,
     });
-
-    useEffect(() => {
-      if (status) {
-        console.log('[status]:', status);
-      }
-    }, [status]);
 
     // Removed header/recents invalidation effects; chat meta now refetches based on messages.length via query key
 
@@ -999,8 +1019,6 @@ const ChatInterface = memo(
         }
 
         initializedRef.current = true;
-        console.log('[initial query]:', initialState.query);
-
         // Send the message first
         sendMessageWithAutoRouting({
           parts: [{ type: 'text', text: initialState.query }],
@@ -1111,15 +1129,6 @@ const ChatInterface = memo(
         dispatch({ type: 'RESET_SUGGESTED_QUESTIONS' });
       }
     }, [uiStatus]);
-
-    const lastUserMessageIndex = useMemo(() => {
-      for (let i = messages.length - 1; i >= 0; i--) {
-        if (messages[i].role === 'user') {
-          return i;
-        }
-      }
-      return -1;
-    }, [messages]);
 
     // Reset isTransitioning as soon as the last message becomes an assistant message
     useEffect(() => {
@@ -1246,33 +1255,16 @@ const ChatInterface = memo(
     // Handle visibility change
     const handleVisibilityChange = useCallback(
       async (visibility: VisibilityType) => {
-        console.log('🔄 handleVisibilityChange called with:', { chatId, visibility });
-
         if (!chatId) {
-          console.warn('⚠️ handleVisibilityChange: No chatId provided, returning early');
           return;
         }
 
         try {
-          console.log('📡 Calling updateChatVisibility with:', { chatId, visibility });
           const result = await updateChatVisibility(chatId, visibility);
-          console.log('✅ updateChatVisibility response:', result);
-          console.log('🔍 Result structure analysis:', {
-            result,
-            typeof_result: typeof result,
-            has_result: !!result,
-            has_success: result?.success,
-            success_value: result?.success,
-            has_rowCount: result?.rowCount !== undefined,
-            rowCount_value: result?.rowCount,
-            rowCount_type: typeof result?.rowCount,
-            keys: result ? Object.keys(result) : 'no result',
-          });
 
           // Check if the update was successful - be more forgiving with validation
           if (result && result.success) {
             dispatch({ type: 'SET_VISIBILITY_TYPE', payload: visibility });
-            console.log('🔄 Dispatched SET_VISIBILITY_TYPE with:', visibility);
 
             const shareUrl = visibility === 'public' ? `https://scira.ai/share/${chatId}` : '';
             sileo.success({
@@ -1289,13 +1281,11 @@ const ChatInterface = memo(
                   }
                 : {}),
             });
-            console.log('🍞 Success toast shown:', `Chat is now ${visibility}`);
 
             // Refetch cache to refresh the list with updated visibility (bypass staleTime)
             if (user) {
               queryClient.refetchQueries({ queryKey: ['recent-chats', user.id] });
             }
-            console.log('🗑️ Cache refetched');
           } else {
             console.error('❌ Update failed - unsuccessful result:', {
               result,
@@ -1306,7 +1296,6 @@ const ChatInterface = memo(
               description: 'Please try again',
               icon: <X className="h-4 w-4" />,
             });
-            console.log('🍞 Error toast shown: Failed to update chat visibility');
           }
         } catch (error) {
           console.error('❌ Error updating chat visibility:', {
@@ -1320,7 +1309,6 @@ const ChatInterface = memo(
             description: 'Please try again',
             icon: <X className="h-4 w-4" />,
           });
-          console.log('🍞 Error toast shown: Failed to update chat visibility');
         }
       },
       [chatId],
@@ -1711,7 +1699,6 @@ const ChatInterface = memo(
                 {messages.length > 0 && (
                   <Messages
                     messages={messages as ChatMessage[]}
-                    lastUserMessageIndex={lastUserMessageIndex}
                     input={input}
                     setInput={setInput}
                     setMessages={(messages) => {
@@ -1746,6 +1733,9 @@ const ChatInterface = memo(
                         });
                       }
                     }}
+                    hasMoreMessages={hasMoreMessages}
+                    isLoadingOlderMessages={isLoadingOlderMessages}
+                    onLoadOlderMessages={loadOlderMessages}
                   />
                 )}
 

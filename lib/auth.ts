@@ -212,6 +212,15 @@ async function handleSubscriptionWebhook(payload: any, status: string) {
 export const auth = betterAuth({
   appName: 'scira',
   baseURL: process.env.NODE_ENV === 'production' ? process.env.BETTER_AUTH_BASE_URL : 'http://localhost:3000',
+  session: {
+    // Better Auth signs this cache, so repeated session reads can be served
+    // without a database round-trip while still expiring quickly.
+    cookieCache: {
+      enabled: true,
+      maxAge: 5 * 60,
+      strategy: 'compact',
+    },
+  },
   // Self-hosted email/password sign-in (no external OAuth provider required).
   emailAndPassword: {
     enabled: true,
@@ -232,8 +241,8 @@ export const auth = betterAuth({
     session: {
       delete: {
         before: async (session) => {
-          // Immediately evict the token from the session cache on logout/revocation
-          // so the 15-min TTL window can't be exploited with a stolen cookie
+          // Immediately evict on logout/revocation. Both session caches have a
+          // five-minute ceiling, and the server cache also honors expiresAt.
           invalidateSessionCacheForToken(session.token);
         },
       },
@@ -289,12 +298,8 @@ export const auth = betterAuth({
         checkout({
           products: [
             {
-              productId:
-                process.env.NEXT_PUBLIC_STARTER_TIER ||
-                'self-host-disabled',
-              slug:
-                process.env.NEXT_PUBLIC_STARTER_SLUG ||
-                'self-host-disabled',
+              productId: process.env.NEXT_PUBLIC_STARTER_TIER || 'self-host-disabled',
+              slug: process.env.NEXT_PUBLIC_STARTER_SLUG || 'self-host-disabled',
             },
           ],
           successUrl: `/success`,
@@ -303,9 +308,7 @@ export const auth = betterAuth({
         portal(),
         usage(),
         webhooks({
-          secret:
-            process.env.POLAR_WEBHOOK_SECRET ||
-            'self-host-disabled',
+          secret: process.env.POLAR_WEBHOOK_SECRET || 'self-host-disabled',
           onPayload: async ({ data, type }) => {
             if (
               type === 'subscription.created' ||
@@ -448,20 +451,12 @@ export const auth = betterAuth({
         dodocheckout({
           products: [
             {
-              productId:
-                process.env.NEXT_PUBLIC_PREMIUM_TIER ||
-                'self-host-disabled',
-              slug:
-                process.env.NEXT_PUBLIC_PREMIUM_SLUG ||
-                'self-host-disabled',
+              productId: process.env.NEXT_PUBLIC_PREMIUM_TIER || 'self-host-disabled',
+              slug: process.env.NEXT_PUBLIC_PREMIUM_SLUG || 'self-host-disabled',
             },
             {
-              productId:
-                process.env.NEXT_PUBLIC_MAX_TIER ||
-                'self-host-disabled',
-              slug:
-                process.env.NEXT_PUBLIC_MAX_SLUG ||
-                'self-host-disabled',
+              productId: process.env.NEXT_PUBLIC_MAX_TIER || 'self-host-disabled',
+              slug: process.env.NEXT_PUBLIC_MAX_SLUG || 'self-host-disabled',
             },
           ],
           successUrl: '/success',

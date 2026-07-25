@@ -9,9 +9,10 @@ import { Attachment, ChatMessage, CustomUIDataTypes } from '@/lib/types';
 import { UseChatHelpers } from '@ai-sdk/react';
 import { ComprehensiveUserData } from '@/lib/user-data-server';
 
+const EMPTY_SUGGESTED_QUESTIONS: string[] = [];
+
 interface MessagesProps {
   messages: ChatMessage[];
-  lastUserMessageIndex: number;
   input: string;
   setInput: (value: string) => void;
   setMessages: UseChatHelpers<ChatMessage>['setMessages'];
@@ -33,11 +34,13 @@ interface MessagesProps {
   hasSubmitted?: boolean;
   isTransitioning?: boolean;
   onBeforeSubmit?: () => void;
+  hasMoreMessages?: boolean;
+  isLoadingOlderMessages?: boolean;
+  onLoadOlderMessages?: () => void;
 }
 
 const Messages: React.FC<MessagesProps> = ({
   messages,
-  lastUserMessageIndex,
   setMessages,
   suggestedQuestions,
   setSuggestedQuestions,
@@ -57,8 +60,13 @@ const Messages: React.FC<MessagesProps> = ({
   hasSubmitted,
   isTransitioning,
   onBeforeSubmit,
+  hasMoreMessages = false,
+  isLoadingOlderMessages = false,
+  onLoadOlderMessages,
 }) => {
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
 
   // Filter messages to only show the ones we want to display
   const memoizedMessages = useMemo(() => {
@@ -187,7 +195,7 @@ const Messages: React.FC<MessagesProps> = ({
           message={message}
           status={status}
           hasActiveToolInvocations={hasActiveToolInvocations}
-          messages={messages}
+          messages={messagesRef.current}
           user={user ?? undefined}
           isOwner={isOwner}
           selectedVisibilityType={selectedVisibilityType}
@@ -206,7 +214,6 @@ const Messages: React.FC<MessagesProps> = ({
     [
       status,
       hasActiveToolInvocations,
-      messages,
       user,
       isOwner,
       selectedVisibilityType,
@@ -286,6 +293,18 @@ const Messages: React.FC<MessagesProps> = ({
 
   return (
     <div className="space-y-0 mb-38! sm:mb-42! flex flex-col" style={{ overflowAnchor: 'none' }}>
+      {hasMoreMessages && onLoadOlderMessages ? (
+        <div className="flex justify-center pb-5">
+          <button
+            type="button"
+            onClick={onLoadOlderMessages}
+            disabled={isLoadingOlderMessages || status !== 'ready'}
+            className="rounded-full border border-border/60 bg-background/70 px-3 py-1.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isLoadingOlderMessages ? 'Loading older messages…' : 'Load older messages'}
+          </button>
+        </div>
+      ) : null}
       <div className="grow">
         {memoizedMessages.map((message, index) => {
           const isNextMessageAssistant =
@@ -315,15 +334,15 @@ const Messages: React.FC<MessagesProps> = ({
               <Message
                 message={message}
                 index={index}
-                lastUserMessageIndex={lastUserMessageIndex}
                 renderPart={renderPart}
                 status={status}
-                messages={messages}
                 setMessages={setMessages}
                 sendMessage={sendMessage}
                 regenerate={regenerate}
                 setSuggestedQuestions={setSuggestedQuestions}
-                suggestedQuestions={index === memoizedMessages.length - 1 ? suggestedQuestions : []}
+                suggestedQuestions={
+                  index === memoizedMessages.length - 1 ? suggestedQuestions : EMPTY_SUGGESTED_QUESTIONS
+                }
                 user={user ?? undefined}
                 selectedVisibilityType={selectedVisibilityType}
                 isLastMessage={isLastMessage}
@@ -336,7 +355,9 @@ const Messages: React.FC<MessagesProps> = ({
                 onBeforeSubmit={onBeforeSubmit}
                 shouldReduceHeight={
                   message.role === 'assistant'
-                    ? isTransitioning || status === 'submitted' || memoizedMessages[memoizedMessages.length - 1]?.role === 'user'
+                    ? isTransitioning ||
+                      status === 'submitted' ||
+                      memoizedMessages[memoizedMessages.length - 1]?.role === 'user'
                       ? true
                       : status === 'streaming'
                         ? activeAssistantIndex !== -1
