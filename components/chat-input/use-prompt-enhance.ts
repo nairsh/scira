@@ -17,8 +17,6 @@ export interface UsePromptEnhanceParams {
   isProcessing: boolean;
   haptics: { trigger: (type: string) => void };
   isMounted: React.MutableRefObject<boolean>;
-  isProUser?: boolean;
-  onRequireUpgrade?: () => void;
 }
 
 export function usePromptEnhance({
@@ -28,8 +26,6 @@ export function usePromptEnhance({
   isProcessing,
   haptics,
   isMounted,
-  isProUser = true,
-  onRequireUpgrade,
 }: UsePromptEnhanceParams) {
   const [isEnhancing, setIsEnhancing] = useState(false);
   const [isTypewriting, setIsTypewriting] = useState(false);
@@ -153,11 +149,6 @@ export function usePromptEnhance({
   }, [typewriterText]);
 
   const handleEnhance = useCallback(async () => {
-    if (!isProUser) {
-      haptics.trigger('warning');
-      onRequireUpgrade?.();
-      return;
-    }
     if (!input || input.trim().length === 0) {
       haptics.trigger('error');
       sileo.error({ title: 'Please enter a prompt to enhance' });
@@ -192,17 +183,7 @@ export function usePromptEnhance({
         error: (err) => ({ title: (err as Error).message }),
       },
     );
-  }, [
-    input,
-    haptics,
-    isProcessing,
-    isProUser,
-    setInput,
-    inputRef,
-    typewriterText,
-    isEnhancing,
-    onRequireUpgrade,
-  ]);
+  }, [input, haptics, isProcessing, setInput, inputRef, typewriterText, isEnhancing]);
 
   return {
     isEnhancing,

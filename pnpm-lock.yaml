@@ -287,9 +287,6 @@ importers:
       ai-sdk-ollama:
         specifier: ^3.8.1
         version: 3.8.8(ai@6.0.217(zod@4.4.3))(zod@4.4.3)
-      ai-sdk-openai-websocket-fetch:
-        specifier: ^1.0.0
-        version: 1.0.0(@ai-sdk/openai@3.0.79(zod@4.4.3))
       amadeus:
         specifier: ^11.0.0
         version: 11.0.0
@@ -4979,15 +4976,6 @@ packages:
     engines: {node: '>=22'}
     peerDependencies:
       ai: ^6.0.197
-
-  ai-sdk-openai-websocket-fetch@1.0.0:
-    resolution: {integrity: sha512-u3lfucj9IAowBlL5nMb0raLk8B+1oYYqmyqEUC6rPGrsoVV/INpiS7yRrj1crhxZxqda2FNltfrmibCYvKOBbQ==}
-    deprecated: This package has moved to @vercel/ai-sdk-openai-websocket-fetch. Please update your dependencies.
-    peerDependencies:
-      '@ai-sdk/openai': '>=3'
-    peerDependenciesMeta:
-      '@ai-sdk/openai':
-        optional: true
 
   ai-stream-utils@2.3.0:
     resolution: {integrity: sha512-efSN+pASJNTjEsJV8tGsLXzhiFk1wsNwEgBdAaz5QLl0O+vhHgBJU6HlyMIBphrgErXnGONnXTJEw14P6rxWvA==}
@@ -13268,15 +13256,6 @@ snapshots:
       ollama: 0.6.3
     transitivePeerDependencies:
       - zod
-
-  ai-sdk-openai-websocket-fetch@1.0.0(@ai-sdk/openai@3.0.79(zod@4.4.3)):
-    dependencies:
-      ws: 8.21.0
-    optionalDependencies:
-      '@ai-sdk/openai': 3.0.79(zod@4.4.3)
-    transitivePeerDependencies:
-      - bufferutil
-      - utf-8-validate
 
   ai-stream-utils@2.3.0(ai@6.0.217(zod@4.4.3)):
     dependencies:

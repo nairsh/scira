@@ -212,8 +212,6 @@ const FormComponent: React.FC<FormComponentProps> = ({
     isProcessing,
     haptics,
     isMounted,
-    isProUser,
-    onRequireUpgrade: handleRequireUpgrade,
   });
 
   // Audio transcription hook

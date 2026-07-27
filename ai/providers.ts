@@ -3,7 +3,6 @@ import { wrapLanguageModel, customProvider, extractReasoningMiddleware, gateway 
 
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { createOpenAI } from '@ai-sdk/openai';
-import { createWebSocketFetch } from 'ai-sdk-openai-websocket-fetch';
 import { createXai } from '@ai-sdk/xai';
 import { createGroq } from '@ai-sdk/groq';
 import { createMistral } from '@ai-sdk/mistral';
@@ -75,8 +74,6 @@ const minimax = createOpenAICompatible({
   apiKey: process.env.MINIMAX_API_KEY,
 });
 
-const wsFetch = createWebSocketFetch();
-
 /**
  * User-supplied API keys (from the Settings page) that override the server's
  * env keys for providers that are called directly. Providers not listed here
@@ -114,12 +111,10 @@ function createDirectProviders(keys: UserProviderKeys = {}) {
     openai: createOpenAI({
       apiKey: keys.openai,
       baseURL: baseUrls.openai,
-      fetch: wsFetch,
     }),
     openaiFallback: createOpenAI({
       apiKey: keys.openai ?? process.env.OPENAI_API_KEY_2,
       baseURL: baseUrls.openai,
-      fetch: wsFetch,
     }),
   };
 }

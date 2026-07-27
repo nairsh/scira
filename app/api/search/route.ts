@@ -1497,11 +1497,6 @@ export async function POST(req: Request) {
       const normalizedModel = normalizeModelId(model);
       const modelProvider = getModelProvider(model);
       const isOpenAIReasoningModel = modelProvider === 'openai' && hasReasoningSupport(model);
-      const isOpenAIPriorityModel =
-        normalizedModel.startsWith('gpt-5.4') ||
-        normalizedModel.startsWith('gpt-5.6') ||
-        model === 'scira-gpt-5.4-thinking' ||
-        model === 'scira-gpt-5.4-thinking-xhigh';
       const isOpenAICacheableModel =
         isLatestOpenAIFamily(model) ||
         normalizedModel === 'gpt-5' ||
@@ -1749,11 +1744,6 @@ export async function POST(req: Request) {
                       }
                     : {}),
                   store: false,
-                  ...(isOpenAIPriorityModel
-                    ? {
-                        serviceTier: 'priority',
-                      }
-                    : {}),
                   ...(isOpenAIReasoningModel
                     ? {
                         include: ['reasoning.encrypted_content'],
